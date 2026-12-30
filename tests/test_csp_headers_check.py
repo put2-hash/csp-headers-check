@@ -45,7 +45,7 @@ def test_attribute_containing_gt_does_not_break_parsing():
 def test_rewrite_keeps_other_sources():
     headers = "/*\n  Content-Security-Policy: script-src 'self' 'sha256-old='; style-src 'self';\n"
     new = [expected('console.log("hi")')]
-    out = rewrite_directive(headers, "script-src", new)
+    out = rewrite_directive(headers, "script-src", new, prune=True)
     assert directive_hashes(out, "script-src") == new
     assert "'self'" in out
     assert "style-src 'self';" in out
@@ -134,7 +134,8 @@ def test_fix_only_touches_the_mismatched_directive(tmp_path):
     fixed = headers.read_text()
     # The already-correct style-src line is byte-identical afterwards.
     assert f"style-src 'self' '{expected('body{color:red}')}';" in fixed
-    assert "sha256-stale=" not in fixed
+    # Extra hashes are preserved by default (may serve other pages).
+    assert "sha256-stale=" in fixed
 
 
 def test_good_policy_unchanged_when_other_policy_fixed():
@@ -291,8 +292,65 @@ def test_concurrent_fix_processes_leave_a_valid_file(tmp_path):
         )
         for _ in range(4)
     ]
-    for proc in procs:
-        proc.communicate(timeout=30)
+    results = [proc.communicate(timeout=30) for proc in procs]
+    # With the advisory lock, every cooperating process succeeds cleanly.
+    assert [proc.returncode for proc in procs] == [0, 0, 0, 0], results
     # Whoever won the race, the result is complete and correct, never torn.
     assert check_headers(HTML, headers.read_text()) == []
     assert sorted(p.name for p in tmp_path.iterdir()) == ["_headers", "page.html"]
+
+
+def test_directive_names_are_case_insensitive():
+    headers = (
+        "/*\n  Content-Security-Policy: "
+        f"SCRIPT-SRC 'self' '{expected('console.log(' + chr(34) + 'hi' + chr(34) + ')')}'; "
+        f"Style-Src 'self' '{expected('body{color:red}')}';\n"
+    )
+    assert check_headers(HTML, headers) == []
+    stale = headers.replace(expected("body{color:red}"), "sha256-stale=")
+    assert check_headers(HTML, stale) != []
+    assert check_headers(HTML, fix_headers(HTML, stale)) == []
+
+
+def test_base64url_hashes_are_recognised():
+    import base64 as _b64
+    import hashlib as _hl
+
+    digest = _hl.sha256(b'console.log("hi")').digest()
+    urlsafe = "sha256-" + _b64.urlsafe_b64encode(digest).decode()
+    headers = headers_with(urlsafe, expected("body{color:red}"))
+    assert check_headers(HTML, headers) == []
+
+
+def test_final_directive_without_semicolon():
+    headers = (
+        "/*\n  Content-Security-Policy: "
+        f"style-src 'self' '{expected('body{color:red}')}'; "
+        "script-src 'self' 'sha256-stale='\n"
+    )
+    assert check_headers(HTML, headers) != []
+    fixed = fix_headers(HTML, headers)
+    assert check_headers(HTML, fixed) == []
+
+
+def test_fix_preserves_extra_hashes_unless_pruning():
+    other_page = expected("otherPage()")
+    headers = headers_with("sha256-stale=", expected("body{color:red}")).replace(
+        "sha256-stale=", other_page
+    )
+    fixed = fix_headers(HTML, headers)
+    assert other_page in fixed  # may belong to another page: kept
+    assert check_headers(HTML, fixed) == []
+    pruned = fix_headers(HTML, headers, prune=True)
+    assert other_page not in pruned
+    assert check_headers(HTML, pruned) == []
+
+
+def test_comma_separated_policy_list():
+    good = (
+        f"script-src 'self' '{expected('console.log(' + chr(34) + 'hi' + chr(34) + ')')}'; "
+        f"style-src 'self' '{expected('body{color:red}')}'"
+    )
+    headers = f"/*\n  Content-Security-Policy: {good}, script-src 'sha256-stale='\n"
+    # Second policy in the list is checked too, and it mismatches.
+    assert check_headers(HTML, headers) != []
