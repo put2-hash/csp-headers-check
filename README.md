@@ -117,7 +117,9 @@ Issues and pull requests are welcome. Please include a small example HTML and
   that reject it, rename durability across a crash is not guaranteed.
 - Atomic replacement creates a new inode: ACLs, extended attributes,
   SELinux labels, and hardlink relationships are not preserved.
-  Permission bits and ownership are carried over.
+  Permission bits are carried over, and ownership where permitted.
 - Only inline `<script>`/`<style>` *elements* are checked. Inline event
   handlers (`onclick=...`), `style="..."` attributes, and external
   resources (SRI) are out of scope.
+- The HTML file is read as UTF-8. Pages in other encodings are not
+  supported; hashes are computed over the UTF-8 text of inline blocks.

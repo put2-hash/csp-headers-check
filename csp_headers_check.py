@@ -172,12 +172,20 @@ def rewrite_directive(
     out_lines = []
     for line in headers.splitlines(keepends=True):
         if re.search(rf"(?<![-\w]){re.escape(directive)}\s", line, re.I):
-            line = re.sub(
-                rf"({re.escape(directive)}\s+)([^;,\r\n]+)(;|,|$)",
-                repl,
-                line,
-                count=1,
-                flags=re.I | re.M,
+            # A header line may carry a comma-separated policy list:
+            # rewrite the first occurrence within each policy segment.
+            segments = re.split(r"(,(?=(?:[^']*'[^']*')*[^']*$))", line)
+            line = "".join(
+                re.sub(
+                    rf"({re.escape(directive)}\s+)([^;,\r\n]+)(;|$)",
+                    repl,
+                    segment,
+                    count=1,
+                    flags=re.I | re.M,
+                )
+                if not segment.startswith(",")
+                else segment
+                for segment in segments
             )
         out_lines.append(line)
     return "".join(out_lines)
