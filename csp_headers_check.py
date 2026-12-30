@@ -193,15 +193,31 @@ def fix_headers(html: str, headers: str) -> str:
 def write_atomically(path: pathlib.Path, text: str) -> None:
     """Replace a file's contents without risking a half-written file.
 
-    The new content goes to a temporary file in the same directory first
-    and is then renamed over the original, so an interrupted run leaves
-    either the old file or the complete new one, never a truncated mix.
+    The new content goes to a temporary file in the same directory (hence
+    the same filesystem, so the final rename is atomic) and is then renamed
+    over the original: an interrupted run leaves either the old file or the
+    complete new one, never a truncated mix, and the temporary file is
+    removed on any failure.
+
+    If `path` is a symlink, the link itself is kept and its target is
+    replaced instead, so the write never silently turns a link into a
+    regular file. The original permission bits (and ownership, where the
+    process may set it) are carried over to the replacement.
     """
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    target = pathlib.Path(os.path.realpath(path)) if path.is_symlink() else path
+    original = target.stat()
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp:
             tmp.write(text)
-        os.replace(tmp_name, path)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.chmod(tmp_name, original.st_mode & 0o7777)
+        try:
+            os.chown(tmp_name, original.st_uid, original.st_gid)
+        except (OSError, AttributeError):
+            pass  # not permitted (e.g. unprivileged user); mode still kept
+        os.replace(tmp_name, target)
     except BaseException:
         try:
             os.unlink(tmp_name)
