@@ -1,6 +1,7 @@
 # csp-headers-check
 
 [![tests](https://github.com/put2-hash/csp-headers-check/actions/workflows/tests.yml/badge.svg)](https://github.com/put2-hash/csp-headers-check/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/csp-headers-check)](https://pypi.org/project/csp-headers-check/) [![Release](https://img.shields.io/github/v/release/put2-hash/csp-headers-check)](https://github.com/put2-hash/csp-headers-check/releases)
 
 CSP hash validation for inline script and style elements: check — and
 optionally fix — the Content Security Policy (CSP) hashes declared in a
@@ -69,7 +70,7 @@ Or run it from a clone, with no installation:
 ```sh
 git clone https://github.com/put2-hash/csp-headers-check.git
 cd csp-headers-check
-python3 csp_headers_check.py page.html _headers
+csp-headers-check page.html _headers
 ```
 
 ## Usage
@@ -83,7 +84,7 @@ csp-headers-check page.html _headers
 Rewrite stale hashes in place:
 
 ```sh
-python3 csp_headers_check.py page.html _headers --fix
+csp-headers-check page.html _headers --fix
 ```
 
 When `_headers` contains several URL rules, select the rule the page
@@ -91,7 +92,7 @@ belongs to (URL pattern selection is required there, so one page's hashes
 are never added to another rule's policy):
 
 ```sh
-python3 csp_headers_check.py page.html _headers \
+csp-headers-check page.html _headers \
   --pattern '/admin/*' --fix
 ```
 
@@ -99,7 +100,7 @@ Check the same page against several `_headers` files (for example separate
 production and preview deployments):
 
 ```sh
-python3 csp_headers_check.py page.html deploy-a/_headers deploy-b/_headers
+csp-headers-check page.html deploy-a/_headers deploy-b/_headers
 ```
 
 ## How it works
@@ -170,6 +171,28 @@ Issues and pull requests are welcome. Please include a small example HTML and
 
 [MIT](LICENSE)
 
+
+## GitHub Action
+
+```yaml
+- uses: put2-hash/csp-headers-check@v1.1.1
+  with:
+    html: dist/index.html
+    headers: dist/_headers
+    # pattern: "/*"   # only when _headers has multiple rules
+    # fix: "true"     # add missing hashes instead of only checking
+    # prune: "true"   # also remove stale hashes (requires fix)
+```
+
+| Input | Required | Default |
+|---|---|---|
+| `html` | yes | - |
+| `headers` | no | `_headers` |
+| `pattern` | no | (empty) |
+| `fix` | no | `false` |
+| `prune` | no | `false` |
+| `version` | no | `1.1.1` |
+
 ## Behaviour notes
 
 - `--fix` only *adds* missing hashes. Hashes already present that do not
@@ -200,14 +223,3 @@ Issues and pull requests are welcome. Please include a small example HTML and
   supported; hashes are computed over the UTF-8 text of inline blocks.
 
 
-## GitHub Action
-
-```yaml
-- uses: put2-hash/csp-headers-check@v1.1.1
-  with:
-    html: dist/index.html
-    headers: dist/_headers
-    # pattern: "/*"   # only when _headers has multiple rules
-    # fix: "true"     # add missing hashes instead of only checking
-    # prune: "true"   # also remove stale hashes (requires fix)
-```
