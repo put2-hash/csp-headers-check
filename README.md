@@ -110,6 +110,31 @@ python3 csp_headers_check.py page.html deploy-a/_headers deploy-b/_headers
   parser. For severely malformed markup its interpretation can differ from
   a browser's, so treat a mismatch on such pages as a prompt to inspect.
 
+## Security profile and limitations
+
+`csp-headers-check` is a lightweight Python CLI tool with no third-party
+runtime dependencies. It relies exclusively on Python's standard library,
+reducing exposure to third-party package dependency risks.
+
+Its source code is compact and publicly available for inspection. The
+`--fix` functionality uses atomic file replacement and POSIX advisory
+directory locking where supported.
+
+However, these design choices do not eliminate all supply-chain,
+filesystem, or concurrency risks. In particular, advisory locking is
+POSIX-only, and external writers that do not cooperate with the lock may
+still introduce race conditions.
+
+The tool has a deliberately narrow scope: it validates and updates CSP
+hashes for inline HTML script and style elements. It does not assess the
+overall strength of a CSP policy, detect XSS vulnerabilities, audit live
+HTTP response headers, or evaluate TLS configurations.
+
+For comprehensive web security assessments, it should be used alongside
+dedicated CSP evaluators (such as Google CSP Evaluator), HTTP security
+header analyzers (such as humble or the OWASP Secure Headers Project), and
+TLS testing tools (such as testssl.sh).
+
 ## Tests
 
 The tool itself has no external dependencies; running the test suite
