@@ -1,5 +1,7 @@
 # csp-headers-check
 
+[![tests](https://github.com/put2-hash/csp-headers-check/actions/workflows/tests.yml/badge.svg)](https://github.com/put2-hash/csp-headers-check/actions/workflows/tests.yml)
+
 CSP hash validation for inline script and style elements: check — and
 optionally fix — the Content Security Policy (CSP) hashes declared in a
 `_headers` file (for example on Cloudflare Pages) against the inline
