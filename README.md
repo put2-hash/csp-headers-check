@@ -203,7 +203,7 @@ Issues and pull requests are welcome. Please include a small example HTML and
 ## GitHub Action
 
 ```yaml
-- uses: put2-hash/csp-headers-check@v1.1.0
+- uses: put2-hash/csp-headers-check@v1.1.1
   with:
     html: dist/index.html
     headers: dist/_headers
