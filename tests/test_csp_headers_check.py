@@ -209,3 +209,90 @@ def test_temp_file_is_created_beside_the_target(tmp_path, monkeypatch):
     assert main([str(page), str(headers), "--fix"]) == 0
     # Same directory => same filesystem => the rename is atomic.
     assert seen["src_dir"] == seen["dst_dir"] == tmp_path
+
+
+def test_symlink_to_directory_or_dangling_is_refused(tmp_path):
+    from csp_headers_check import write_atomically
+
+    target_dir = tmp_path / "adir"
+    target_dir.mkdir()
+    link = tmp_path / "_headers"
+    link.symlink_to(target_dir)
+    try:
+        write_atomically(link, "x")
+        raise AssertionError("should have refused")
+    except (ValueError, IsADirectoryError, OSError):
+        pass
+    assert target_dir.is_dir()
+
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "does-not-exist")
+    try:
+        write_atomically(dangling, "x")
+        raise AssertionError("should have refused")
+    except OSError:
+        pass
+    assert not (tmp_path / "does-not-exist").exists()
+
+
+def test_write_aborts_if_file_changed_underneath(tmp_path):
+    from csp_headers_check import write_atomically
+
+    headers = tmp_path / "_headers"
+    headers.write_text("someone else's newer content")
+    try:
+        write_atomically(headers, "my fix", expected_original="stale content")
+        raise AssertionError("should have aborted")
+    except RuntimeError:
+        pass
+    assert headers.read_text() == "someone else's newer content"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["_headers"]
+
+
+def test_temp_file_starts_with_private_permissions(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    import csp_headers_check as tool
+
+    modes = []
+    real_chmod = os.chmod
+
+    def recording_chmod(path, mode):
+        if pathlib.Path(path).name.startswith("_headers."):
+            modes.append(stat.S_IMODE(os.stat(path).st_mode))
+        return real_chmod(path, mode)
+
+    monkeypatch.setattr(tool.os, "chmod", recording_chmod)
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(headers_with("sha256-stale=", "sha256-stale="))
+    os.chmod(headers, 0o644)
+    assert main([str(page), str(headers), "--fix"]) == 0
+    # Before the original mode is applied, the temp file is 0600 (mkstemp).
+    assert modes == [0o600]
+
+
+def test_concurrent_fix_processes_leave_a_valid_file(tmp_path):
+    import subprocess
+    import sys as _sys
+
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(headers_with("sha256-stale=", "sha256-stale="))
+    script = pathlib.Path(__file__).resolve().parent.parent / "csp_headers_check.py"
+    procs = [
+        subprocess.Popen(
+            [_sys.executable, str(script), str(page), str(headers), "--fix"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for _ in range(4)
+    ]
+    for proc in procs:
+        proc.communicate(timeout=30)
+    # Whoever won the race, the result is complete and correct, never torn.
+    assert check_headers(HTML, headers.read_text()) == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["_headers", "page.html"]
