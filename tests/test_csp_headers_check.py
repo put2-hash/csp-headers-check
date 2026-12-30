@@ -178,6 +178,7 @@ def test_failed_fix_leaves_headers_file_intact(tmp_path, monkeypatch):
         sorted(p.name for p in tmp_path.iterdir()) == ["_headers", "page.html"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions/locking")
 def test_atomic_write_preserves_permissions_and_symlink(tmp_path):
     import os
     import stat
@@ -259,6 +260,7 @@ def test_write_aborts_if_file_changed_underneath(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["_headers"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions/locking")
 def test_temp_file_starts_with_private_permissions(tmp_path, monkeypatch):
     import os
     import stat
@@ -284,6 +286,7 @@ def test_temp_file_starts_with_private_permissions(tmp_path, monkeypatch):
     assert modes == [0o600]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions/locking")
 def test_concurrent_fix_processes_leave_a_valid_file(tmp_path):
     import subprocess
     import sys as _sys
