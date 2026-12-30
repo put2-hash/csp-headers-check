@@ -598,6 +598,11 @@ def _run(args, html: str) -> int:
                     ok = False
                     print(f"STILL MISMATCHED {name}: "
                           f"{[d for d, *_ in remaining]}")
+                    if any(d == "default-src" for d, *_ in remaining):
+                        print("      hint: one directive cannot give "
+                              "script and style different outcomes; "
+                              "separate script-src and style-src "
+                              "directives")
                 else:
                     print(f"OK    {name} (after fix)")
             elif mismatches:
