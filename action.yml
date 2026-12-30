@@ -1,0 +1,56 @@
+name: "CSP Headers Check"
+description: "Validate CSP hashes in _headers against inline scripts and styles in static HTML"
+author: "FerryYdst12"
+branding:
+  icon: "shield"
+  color: "green"
+inputs:
+  html:
+    description: "Path to the built HTML file"
+    required: true
+  headers:
+    description: "Path to the _headers file"
+    required: false
+    default: "_headers"
+  pattern:
+    description: "URL pattern rule to check when _headers has multiple rules"
+    required: false
+    default: ""
+  fix:
+    description: "Add missing hashes instead of only checking"
+    required: false
+    default: "false"
+  prune:
+    description: "Remove stale hashes (requires fix)"
+    required: false
+    default: "false"
+  version:
+    description: "csp-headers-check version to install from PyPI"
+    required: false
+    default: "1.1.0"
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38
+      with:
+        python-version: "3.12"
+    - name: Install csp-headers-check
+      shell: bash
+      env:
+        CSP_VERSION: ${{ inputs.version }}
+      run: python -m pip install "csp-headers-check==$CSP_VERSION"
+    - name: Check CSP hashes
+      shell: bash
+      env:
+        CSP_HTML: ${{ inputs.html }}
+        CSP_HEADERS: ${{ inputs.headers }}
+        CSP_PATTERN: ${{ inputs.pattern }}
+        CSP_FIX: ${{ inputs.fix }}
+        CSP_PRUNE: ${{ inputs.prune }}
+      run: |
+        args=("$CSP_HTML" "$CSP_HEADERS")
+        if [ -n "$CSP_PATTERN" ]; then args+=(--pattern "$CSP_PATTERN"); fi
+        if [ "$CSP_FIX" = "true" ]; then args+=(--fix); fi
+        if [ "$CSP_PRUNE" = "true" ]; then args+=(--prune); fi
+        csp-headers-check "${args[@]}"
