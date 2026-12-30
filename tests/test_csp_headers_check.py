@@ -422,3 +422,18 @@ def test_cli_refuses_ambiguous_multi_rule_fix(tmp_path):
     assert main([str(page), str(headers), "--fix"]) == 2
     assert "sha256-stale=" in headers.read_text()
     assert main([str(page), str(headers), "--fix", "--pattern", "/*"]) == 0
+
+
+def test_fix_repairs_every_policy_in_comma_list(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(
+        "/*\n  Content-Security-Policy: "
+        "script-src 'self' 'sha256-stale='; "
+        f"style-src 'self' '{expected('body{color:red}')}', "
+        "script-src 'self' 'sha256-stale2='; "
+        f"style-src 'self' '{expected('body{color:red}')}'\n"
+    )
+    assert main([str(page), str(headers), "--fix"]) == 0
+    assert check_headers(HTML, headers.read_text()) == []
