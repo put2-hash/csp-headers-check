@@ -65,7 +65,11 @@ Notes:
   validation step when necessary, and run the check against the *built*
   HTML that will actually be deployed.
 - With several URL rules in `_headers`, add `--pattern '/admin/*'` (one step
-  per rule/page pair).
+  per rule/page pair). If several HTML pages share one CSP rule, run the
+  validation once per HTML file against that rule in the same step.
+- The `deploy` job inherits the workflow-level `contents: read`. Adjust its
+  permissions to your platform: for example `id-token: write` for OIDC-based
+  deploys (Cloudflare/AWS), or `permissions: {}` if it only uses secrets.
 - For policy-strength analysis, evaluate the same policy with Google CSP
   Evaluator (a library/web tool, not a CLI in this workflow); for live
   response headers, use an HTTP header analyzer such as humble; for TLS,
