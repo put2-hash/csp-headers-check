@@ -535,3 +535,47 @@ def test_default_src_fix_prune_aggregates_script_and_style(tmp_path):
     assert expected('body{color:red}') in text
     assert "sha256-stale=" not in text
     assert check_headers(HTML, text) == []
+
+
+def test_fix_prune_unsafe_inline_byte_identical(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    original = (
+        "/*\n  Content-Security-Policy: script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'\n"
+    )
+    headers.write_text(original)
+    assert main([str(page), str(headers), "--fix", "--prune"]) == 0
+    assert headers.read_bytes() == original.encode()
+
+
+def test_comma_policies_unsafe_inline_and_stale_hash(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(
+        "/*\n  Content-Security-Policy: "
+        "script-src 'unsafe-inline'; "
+        f"style-src 'self' '{expected('body{color:red}')}', "
+        "script-src 'self' 'sha256-stale='; "
+        f"style-src 'self' '{expected('body{color:red}')}'\n"
+    )
+    assert main([str(page), str(headers), "--fix"]) == 0
+    policy1, policy2 = headers.read_text().split(", ", 1)
+    assert "'unsafe-inline'" in policy1
+    assert expected('console.log("hi")') not in policy1
+    assert expected('console.log("hi")') in policy2
+
+
+def test_fix_is_idempotent(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(
+        "/*\n  Content-Security-Policy: default-src 'self'\n"
+    )
+    assert main([str(page), str(headers), "--fix", "--prune"]) == 0
+    once = headers.read_bytes()
+    assert main([str(page), str(headers), "--fix", "--prune"]) == 0
+    assert headers.read_bytes() == once
