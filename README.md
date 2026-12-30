@@ -223,3 +223,17 @@ Issues and pull requests are welcome. Please include a small example HTML and
   supported; hashes are computed over the UTF-8 text of inline blocks.
 
 
+
+## Platform notes & limits
+
+- **Static assets only:** On Cloudflare Pages, `_headers` applies only to static asset responses; responses from Pages Functions or Workers must set CSP headers in code.
+- **Limits:** Cloudflare Pages allows at most 100 header rules per `_headers` file and 2,000 characters per line.
+
+## Roadmap
+
+`csp-headers-check` stays a focused **CSP Hash Build Gate** for static deployments, not a general-purpose policy auditor:
+
+- [x] **v1.1.x — Distribution & CI/CD:** PyPI package, composite GitHub Action on Marketplace, OIDC Trusted Publishing.
+- [ ] **v1.2.0 — Multi-file Build Gate:** recursive `dist/` scanning, HTML-to-route mapping, cross-page hash aggregation.
+- [ ] **v1.3.0 — CSP3 diagnostics:** warnings for inline event handlers and `style=` attributes.
+- [ ] **v1.4.0 — Opt-in hardening profile:** optional checks for `object-src`, `base-uri`, `frame-ancestors`, reporting.
