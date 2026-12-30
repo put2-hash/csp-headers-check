@@ -116,7 +116,9 @@ python3 csp_headers_check.py page.html deploy-a/_headers deploy-b/_headers
 runtime dependencies. It relies exclusively on Python's standard library,
 reducing exposure to third-party package dependency risks.
 
-Its source code is compact and publicly available for inspection. The
+The source code is publicly available for review. However, public
+availability does not replace independent security auditing or secure
+release practices. The
 `--fix` functionality uses atomic file replacement and POSIX advisory
 directory locking where supported.
 
