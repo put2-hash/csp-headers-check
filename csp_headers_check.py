@@ -166,12 +166,21 @@ def rewrite_directive(
         tail = f" {rest}" if rest else ""
         return f"{m.group(1)}{joined}{tail}{m.group(3)}"
 
-    return re.sub(
-        rf"({re.escape(directive)}\s+)([^;,]+)(;|,|$)",
-        repl,
-        headers,
-        flags=re.I | re.M,
-    )
+    # Rewrite line by line so a directive without a trailing semicolon
+    # cannot absorb following headers or rules, and only the first
+    # occurrence per policy (browsers ignore duplicate directives).
+    out_lines = []
+    for line in headers.splitlines(keepends=True):
+        if re.search(rf"(?<![-\w]){re.escape(directive)}\s", line, re.I):
+            line = re.sub(
+                rf"({re.escape(directive)}\s+)([^;,\r\n]+)(;|,|$)",
+                repl,
+                line,
+                count=1,
+                flags=re.I | re.M,
+            )
+        out_lines.append(line)
+    return "".join(out_lines)
 
 
 def expected_hashes(blocks: list[str], declared: list[str]) -> list[str]:
@@ -183,11 +192,62 @@ def expected_hashes(blocks: list[str], declared: list[str]) -> list[str]:
     return [hash_block(b, algo) for algo in algorithms for b in blocks]
 
 
-def check_headers(html: str, headers: str) -> list[tuple[str, str, list[str], list[str]]]:
+def rule_patterns(headers: str) -> list[str]:
+    """URL patterns of rule blocks that carry a CSP policy, in order."""
+    patterns: list[str] = []
+    current = "/*"
+    for line in headers.splitlines():
+        if line and not line[0].isspace() and not line.startswith("#"):
+            current = line.strip()
+        elif re.match(
+            r"\s*Content-Security-Policy(?:-Report-Only)?\s*:", line, re.I
+        ):
+            if current not in patterns:
+                patterns.append(current)
+    return patterns
+
+
+def _select_pattern(headers: str, pattern: str | None) -> str:
+    """Resolve which URL rule the HTML belongs to, refusing ambiguity.
+
+    Adding one page's hashes to another URL rule's policy would widen
+    that rule's CSP, so with several rules the caller must say which
+    rule the HTML is for.
+    """
+    patterns = rule_patterns(headers)
+    if pattern is not None:
+        if pattern not in patterns:
+            raise ValueError(
+                f"no CSP rule for pattern {pattern!r}; found {patterns}"
+            )
+        return pattern
+    if len(patterns) > 1:
+        raise ValueError(
+            f"_headers has several CSP rules {patterns}; "
+            "pass --pattern to say which rule this HTML belongs to"
+        )
+    return patterns[0] if patterns else "/*"
+
+
+def _policies_for_pattern(headers: str, pattern: str) -> list[str]:
+    policies: list[str] = []
+    current = "/*"
+    for line in headers.splitlines():
+        if line and not line[0].isspace() and not line.startswith("#"):
+            current = line.strip()
+        elif current == pattern:
+            policies.extend(csp_policies(line))
+    return policies
+
+
+def check_headers(
+    html: str, headers: str, pattern: str | None = None
+) -> list[tuple[str, str, list[str], list[str]]]:
     """Return (directive, tag, declared, expected) for every mismatch."""
+    selected = _select_pattern(headers, pattern)
     blocks = {tag: inline_blocks(html, tag) for tag in ("script", "style")}
     mismatches = []
-    for policy in csp_policies(headers):
+    for policy in _policies_for_pattern(headers, selected):
         for tag in ("script", "style"):
             directive = effective_directive(policy, tag)
             if directive is None:
@@ -199,28 +259,50 @@ def check_headers(html: str, headers: str) -> list[tuple[str, str, list[str], li
     return mismatches
 
 
-def fix_headers(html: str, headers: str, prune: bool = False) -> str:
-    """Rewrite stale hashes in every policy of a _headers text."""
+def fix_headers(
+    html: str, headers: str, prune: bool = False, pattern: str | None = None
+) -> str:
+    """Add missing hashes to the selected URL rule's policy only.
+
+    Other rules are left byte-identical: their HTML was not checked, so
+    widening their policy would be unsafe. With several rules and no
+    pattern given, this refuses rather than guessing.
+    """
+    selected = _select_pattern(headers, pattern)
     blocks = {tag: inline_blocks(html, tag) for tag in ("script", "style")}
-    # Decide per directive from the union of declared algorithms, so a
-    # directive shared by several policies is rewritten consistently.
-    new_text = headers
+    policies = _policies_for_pattern(headers, selected)
+
+    # Split the file into the selected rule's lines and everything else,
+    # rewrite only the selected part, then reassemble in order.
+    segments: list[tuple[bool, str]] = []
+    current = "/*"
+    for line in headers.splitlines(keepends=True):
+        if line and not line[0].isspace() and not line.startswith("#"):
+            current = line.strip()
+        segments.append((current == selected, line))
+    selected_text = "".join(line for keep, line in segments if keep)
+
     for tag in ("script", "style"):
         directives = {
-            effective_directive(policy, tag) for policy in csp_policies(headers)
+            effective_directive(policy, tag) for policy in policies
         } - {None}
         for directive in directives:
             declared = [
                 h
-                for policy in csp_policies(headers)
+                for policy in policies
                 if effective_directive(policy, tag) == directive
                 for h in directive_hashes(policy, directive)
             ]
-            new_text = rewrite_directive(
-                new_text, directive, expected_hashes(blocks[tag], declared),
-                prune=prune,
+            selected_text = rewrite_directive(
+                selected_text, directive,
+                expected_hashes(blocks[tag], declared), prune=prune,
             )
-    return new_text
+
+    out: list[str] = []
+    selected_lines = iter(selected_text.splitlines(keepends=True))
+    for keep, line in segments:
+        out.append(next(selected_lines) if keep else line)
+    return "".join(out)
 
 
 def write_atomically(
@@ -314,6 +396,11 @@ class _DirectoryLock:
         try:
             import fcntl
         except ImportError:
+            print(
+                "warning: advisory locking is unavailable on this platform "
+                "(POSIX only); concurrent --fix runs are not coordinated",
+                file=sys.stderr,
+            )
             return self
         self._fd = os.open(self._directory, os.O_RDONLY)
         fcntl.flock(self._fd, fcntl.LOCK_EX)
@@ -332,6 +419,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("headers", nargs="+", help="_headers file(s) to check")
     parser.add_argument("--fix", action="store_true",
                         help="add missing hashes to the _headers file(s)")
+    parser.add_argument("--pattern", default=None,
+                        help="URL rule pattern the HTML belongs to "
+                             "(required when _headers has several CSP rules)")
     parser.add_argument("--prune", action="store_true",
                         help="with --fix, also remove hashes not in the HTML "
                              "(they may belong to other pages; opt-in only)")
@@ -342,6 +432,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{tag}: {len(inline_blocks(html, tag))} inline block(s)")
 
     ok = True
+    try:
+        return _run(args, html)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run(args, html: str) -> int:
+    ok = True
     for name in args.headers:
         with _DirectoryLock(pathlib.Path(name).resolve().parent):
             path = pathlib.Path(name)
@@ -350,18 +449,18 @@ def main(argv: list[str] | None = None) -> int:
                 ok = False
                 print(f"DIFF  {name}: no Content-Security-Policy found")
                 continue
-            mismatches = check_headers(html, text)
+            mismatches = check_headers(html, text, pattern=args.pattern)
             for directive, _tag, declared, expected in mismatches:
                 print(f"DIFF  {name} {directive}")
                 print(f"      in file : {declared}")
                 print(f"      expected: {expected}")
-            if args.fix and mismatches:
-                new_text = fix_headers(html, text, prune=args.prune)
+            if args.fix and (mismatches or args.prune):
+                new_text = fix_headers(html, text, prune=args.prune, pattern=args.pattern)
                 if new_text != text:
                     write_atomically(path, new_text, expected_original=text)
                     print(f"FIXED {name}")
                 # Verify the fix actually landed; never report success blind.
-                remaining = check_headers(html, path.read_text(encoding="utf-8"))
+                remaining = check_headers(html, path.read_text(encoding="utf-8"), pattern=args.pattern)
                 if remaining:
                     ok = False
                     print(f"STILL MISMATCHED {name}: "

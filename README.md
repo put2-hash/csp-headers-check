@@ -104,10 +104,17 @@ Issues and pull requests are welcome. Please include a small example HTML and
   recognised, a final directive without `;` is handled, and
   comma-separated policy lists are checked policy by policy.
 - Concurrent `--fix` runs coordinate through an advisory lock on the
-  `_headers` directory, held from reading until replacement. Writers that
-  ignore the lock can still race; the inode/content re-check narrows but
-  does not eliminate that window, so this is not race-free against
-  uncooperative writers.
+  `_headers` directory, held from reading until replacement. The lock is
+  POSIX-only (`fcntl`); on Windows it is unavailable and the tool warns
+  that runs are not coordinated. Writers that ignore the lock can still
+  race; the inode/content re-check narrows but does not eliminate that
+  window, so this is not race-free against uncooperative writers.
+- When `_headers` contains several URL rules with CSP policies, pass
+  `--pattern '/admin/*'` to say which rule the HTML belongs to. Without
+  it the tool refuses, rather than adding one page's hashes to another
+  rule's policy. Other rules are left byte-identical.
+- Directory `fsync` after replacement is best-effort: on filesystems
+  that reject it, rename durability across a crash is not guaranteed.
 - Atomic replacement creates a new inode: ACLs, extended attributes,
   SELinux labels, and hardlink relationships are not preserved.
   Permission bits and ownership are carried over.
