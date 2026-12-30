@@ -460,3 +460,78 @@ def test_policies_with_different_algorithms_stay_independent(tmp_path):
     assert script_hash_512 in policy2
     assert script_hash_256 not in policy2
     assert check_headers(HTML, headers.read_text()) == []
+
+
+def test_unsafe_inline_active_warns_and_fix_leaves_it_unchanged(tmp_path, capsys):
+    page = tmp_path / "page.html"
+    page.write_text(HTML + '<button onclick="b()">x</button>')
+    headers = tmp_path / "_headers"
+    original = (
+        "/*\n  Content-Security-Policy: script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'\n"
+    )
+    headers.write_text(original)
+    assert main([str(page), str(headers)]) == 0
+    out = capsys.readouterr().out
+    assert "WARN" in out
+    assert "All detected CSP hashes match." not in out
+    assert main([str(page), str(headers), "--fix"]) == 0
+    assert headers.read_text() == original
+
+
+def test_unsafe_inline_with_existing_hash_is_validated_normally(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(
+        "/*\n  Content-Security-Policy: "
+        "script-src 'unsafe-inline' 'sha256-stale='; "
+        f"style-src 'self' '{expected('body{color:red}')}'\n"
+    )
+    # Browser already ignores 'unsafe-inline' here, so fixing is safe.
+    assert main([str(page), str(headers), "--fix"]) == 0
+    assert expected('console.log("hi")') in headers.read_text()
+
+
+def test_strict_dynamic_makes_unsafe_inline_inactive_for_scripts(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(
+        "/*\n  Content-Security-Policy: "
+        "script-src 'unsafe-inline' 'strict-dynamic'; "
+        f"style-src 'self' '{expected('body{color:red}')}'\n"
+    )
+    assert main([str(page), str(headers)]) == 1
+    assert main([str(page), str(headers), "--fix"]) == 0
+    assert expected('console.log("hi")') in headers.read_text()
+
+
+def test_default_src_strict_dynamic_conflict_refuses_fix(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    original = (
+        "/*\n  Content-Security-Policy: "
+        "default-src 'self' 'unsafe-inline' 'strict-dynamic'\n"
+    )
+    headers.write_text(original)
+    # Style is allowed, script is not; adding the script hash would
+    # disable 'unsafe-inline' for style too. Refuse, exit 1.
+    assert main([str(page), str(headers), "--fix"]) == 1
+    assert headers.read_text() == original
+
+
+def test_default_src_fix_prune_aggregates_script_and_style(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(
+        "/*\n  Content-Security-Policy: default-src 'self' 'sha256-stale='\n"
+    )
+    assert main([str(page), str(headers), "--fix", "--prune"]) == 0
+    text = headers.read_text()
+    assert expected('console.log("hi")') in text
+    assert expected('body{color:red}') in text
+    assert "sha256-stale=" not in text
+    assert check_headers(HTML, text) == []
