@@ -198,3 +198,16 @@ Issues and pull requests are welcome. Please include a small example HTML and
   resources (SRI) are out of scope.
 - The HTML file is read as UTF-8. Pages in other encodings are not
   supported; hashes are computed over the UTF-8 text of inline blocks.
+
+
+## GitHub Action
+
+```yaml
+- uses: put2-hash/csp-headers-check@v1.1.0
+  with:
+    html: dist/index.html
+    headers: dist/_headers
+    # pattern: "/*"   # only when _headers has multiple rules
+    # fix: "true"     # add missing hashes instead of only checking
+    # prune: "true"   # also remove stale hashes (requires fix)
+```
