@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "csp-headers-check"
+version = "1.1.0"
+description = "Validate and safely update Content Security Policy (CSP) hashes for inline HTML scripts and styles in _headers files."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "FerryYdst12" }]
+keywords = ["csp", "content-security-policy", "cloudflare-pages", "netlify", "security", "cli"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Utilities",
+]
+
+[project.scripts]
+csp-headers-check = "csp_headers_check:main"
+
+[project.urls]
+Homepage = "https://github.com/put2-hash/csp-headers-check"
+Repository = "https://github.com/put2-hash/csp-headers-check"
+Issues = "https://github.com/put2-hash/csp-headers-check/issues"
+
+[tool.setuptools]
+py-modules = ["csp_headers_check"]

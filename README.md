@@ -59,12 +59,16 @@ hashes before you deploy.
 ## Quick start
 
 ```sh
+pip install csp-headers-check
+
+csp-headers-check page.html _headers
+```
+
+Or run it from a clone, with no installation:
+
+```sh
 git clone https://github.com/put2-hash/csp-headers-check.git
 cd csp-headers-check
-
-python3 --version          # 3.10 or newer
-python3 -m pytest tests/   # optional: run the test suite
-
 python3 csp_headers_check.py page.html _headers
 ```
 
@@ -73,7 +77,7 @@ python3 csp_headers_check.py page.html _headers
 Check only:
 
 ```sh
-python3 csp_headers_check.py page.html _headers
+csp-headers-check page.html _headers
 ```
 
 Rewrite stale hashes in place:
