@@ -190,28 +190,56 @@ def fix_headers(html: str, headers: str) -> str:
     return new_text
 
 
-def write_atomically(path: pathlib.Path, text: str) -> None:
+def write_atomically(
+    path: pathlib.Path, text: str, expected_original: str | None = None
+) -> None:
     """Replace a file's contents without risking a half-written file.
 
     The new content goes to a temporary file in the same directory (hence
     the same filesystem, so the final rename is atomic) and is then renamed
     over the original: an interrupted run leaves either the old file or the
     complete new one, never a truncated mix, and the temporary file is
-    removed on any failure.
+    removed on any failure. mkstemp creates the temporary file with mode
+    0600, so its contents are private until the original permission bits
+    are applied immediately before the rename.
 
     If `path` is a symlink, the link itself is kept and its target is
     replaced instead, so the write never silently turns a link into a
-    regular file. The original permission bits (and ownership, where the
-    process may set it) are carried over to the replacement.
+    regular file. The target must be an existing regular file: dangling
+    links and links to directories or devices are refused. Just before
+    the rename, the target is re-checked (same inode, not swapped for a
+    symlink, content unchanged when `expected_original` is given); if it
+    changed underneath us, the write is aborted instead of overwriting
+    someone else's update. Note the rename itself never follows a symlink
+    at the destination, so a swapped-in link cannot redirect the write to
+    an arbitrary file. The original permission bits (and ownership, where
+    the process may set it) are carried over to the replacement.
     """
+    import stat as stat_module
+
     target = pathlib.Path(os.path.realpath(path)) if path.is_symlink() else path
-    original = target.stat()
+    original = target.stat()  # raises for a dangling symlink target
+    if not stat_module.S_ISREG(original.st_mode):
+        raise ValueError(f"refusing to replace non-regular file: {target}")
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp:
             tmp.write(text)
             tmp.flush()
             os.fsync(tmp.fileno())
+        # Re-validate immediately before replacing (TOCTOU guard).
+        current = target.lstat()
+        if (
+            stat_module.S_ISLNK(current.st_mode)
+            or current.st_ino != original.st_ino
+            or current.st_dev != original.st_dev
+        ):
+            raise RuntimeError(f"{target} changed during write; aborting")
+        if (
+            expected_original is not None
+            and target.read_text(encoding="utf-8") != expected_original
+        ):
+            raise RuntimeError(f"{target} changed during write; aborting")
         os.chmod(tmp_name, original.st_mode & 0o7777)
         try:
             os.chown(tmp_name, original.st_uid, original.st_gid)
@@ -254,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.fix and mismatches:
             new_text = fix_headers(html, text)
             if new_text != text:
-                write_atomically(path, new_text)
+                write_atomically(path, new_text, expected_original=text)
                 print(f"FIXED {name}")
             # Verify the fix actually landed; never report success blind.
             remaining = check_headers(html, path.read_text(encoding="utf-8"))
