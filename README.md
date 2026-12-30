@@ -21,11 +21,16 @@ hashes before you deploy.
 ## Features
 
 - Verifies every inline `<script>` and `<style>` hash against one or more
-  `_headers` files.
+  `_headers` files, including files with several rule blocks / policies.
+- Supports `sha256-`, `sha384-`, and `sha512-` hashes, and honours the
+  effective directive (`script-src-elem` / `style-src-elem` override
+  `script-src` / `style-src`, with `default-src` as fallback).
+- Parses HTML with a real HTML parser, not regex.
 - `--fix` rewrites stale hashes in place, preserving other CSP sources such
   as `'self'`.
-- Exit code `0` when every hash matches, `1` on a mismatch, so it can gate a
-  deploy script or CI step.
+- Exit code `0` only when every detected hash matches — `--fix` re-verifies
+  after rewriting and still exits `1` if a mismatch remains — so it can gate
+  a deploy script or CI step.
 - External scripts (`<script src="...">`) are ignored; only inline blocks are
   hashed.
 - No dependencies beyond the Python 3 standard library.
@@ -67,9 +72,10 @@ python3 csp_headers_check.py page.html deploy-a/_headers deploy-b/_headers
 
 ## Limitations
 
-- Only `sha256-` hashes are handled (not `sha384-` / `sha512-`).
-- The HTML is scanned as text, not parsed as a DOM, so inline blocks inside
-  comments or template strings may be picked up too.
+- Only hash sources are checked; nonce-based policies and the overall
+  strength of the policy are out of scope.
+- A matching hash only means the policy and the HTML agree. It does not mean
+  the site as a whole is safe to deploy.
 
 ## Tests
 

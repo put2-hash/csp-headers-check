@@ -2,18 +2,19 @@
 """Check (and optionally fix) CSP hashes for inline script/style blocks.
 
 Static sites served with a strict Content-Security-Policy often pin every
-inline <script>/<style> block by its sha256 hash, e.g. in a Cloudflare
-Pages `_headers` file. Edit one character of an inline block and the hash
-no longer matches: the browser silently blocks that block and the page
-looks broken even though the HTML is fine.
+inline <script>/<style> block by its hash, e.g. in a Cloudflare Pages
+`_headers` file. Edit one character of an inline block and its hash no
+longer matches: the browser silently blocks that block and the page looks
+broken even though the HTML is fine.
 
 Usage:
   python3 csp_headers_check.py page.html _headers
   python3 csp_headers_check.py page.html _headers --fix
   python3 csp_headers_check.py page.html _headers1 _headers2
 
-Exit code 0 when every hash matches, 1 when something differs.
-No dependencies beyond the Python 3 standard library.
+Exit code 0 when every detected hash matches (after fixing, when --fix is
+given), 1 when a mismatch remains. No dependencies beyond the Python 3
+standard library.
 """
 import argparse
 import base64
@@ -21,35 +22,167 @@ import hashlib
 import pathlib
 import re
 import sys
+from html.parser import HTMLParser
+
+ALGORITHMS = ("sha256", "sha384", "sha512")
+_HASH_RE = r"'(sha(?:256|384|512)-[A-Za-z0-9+/=]+)'"
 
 
-def inline_hashes(html: str, tag: str) -> list[str]:
-    """sha256 CSP hashes of inline <tag> blocks (external src= skipped)."""
-    blocks = re.findall(
-        rf"<{tag}\b(?![^>]*\bsrc=)[^>]*>(.*?)</{tag}>", html, re.S | re.I
-    )
-    return [
-        "sha256-" + base64.b64encode(hashlib.sha256(b.encode()).digest()).decode()
-        for b in blocks
-    ]
+class _InlineBlockParser(HTMLParser):
+    """Collect the raw text of inline <script>/<style> elements.
+
+    HTMLParser treats script/style content as raw text (CDATA mode), so
+    markup-looking text inside them is preserved as-is, matching how a
+    browser reads those blocks. External scripts (with a src attribute)
+    are skipped; they are governed by host sources, not hashes.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.blocks: dict[str, list[str]] = {"script": [], "style": []}
+        self._current: str | None = None
+        self._chunks: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.blocks:
+            if tag == "script" and any(name == "src" for name, _ in attrs):
+                return
+            self._current = tag
+            self._chunks = []
+
+    def handle_data(self, data):
+        if self._current is not None:
+            self._chunks.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == self._current:
+            self.blocks[tag].append("".join(self._chunks))
+            self._current = None
+            self._chunks = []
 
 
-def directive_hashes(headers: str, directive: str) -> list[str]:
-    m = re.search(rf"{re.escape(directive)}\s+([^;]+);", headers)
+def inline_blocks(html: str, tag: str) -> list[str]:
+    """Raw text of every inline <tag> block (external src= skipped)."""
+    parser = _InlineBlockParser()
+    parser.feed(html)
+    parser.close()
+    return parser.blocks[tag]
+
+
+def hash_block(block: str, algorithm: str = "sha256") -> str:
+    digest = hashlib.new(algorithm, block.encode()).digest()
+    return f"{algorithm}-" + base64.b64encode(digest).decode()
+
+
+def inline_hashes(html: str, tag: str, algorithm: str = "sha256") -> list[str]:
+    """CSP hashes of inline <tag> blocks, in document order."""
+    return [hash_block(b, algorithm) for b in inline_blocks(html, tag)]
+
+
+def directive_hashes(policy: str, directive: str) -> list[str]:
+    """All hash sources declared for one directive in a CSP policy string."""
+    m = re.search(rf"(?<![-\w]){re.escape(directive)}\s+([^;]+)", policy)
     if not m:
         return []
-    return re.findall(r"'(sha256-[A-Za-z0-9+/=]+)'", m.group(1))
+    return re.findall(_HASH_RE, m.group(1))
+
+
+def has_directive(policy: str, directive: str) -> bool:
+    return re.search(rf"(?<![-\w]){re.escape(directive)}(?:\s|;|$)", policy) is not None
+
+
+def effective_directive(policy: str, tag: str) -> str | None:
+    """Directive that actually governs inline <tag> elements.
+
+    CSP fallback order for elements: <tag>-src-elem, then <tag>-src, then
+    default-src. Returns None when the policy sets none of them.
+    """
+    for directive in (f"{tag}-src-elem", f"{tag}-src", "default-src"):
+        if has_directive(policy, directive):
+            return directive
+    return None
+
+
+def csp_policies(headers: str) -> list[str]:
+    """Every Content-Security-Policy value in a _headers file.
+
+    A _headers file can carry several rule blocks (per URL pattern), each
+    with its own policy; each one is checked separately.
+    """
+    policies = []
+    for line in headers.splitlines():
+        m = re.match(
+            r"\s*Content-Security-Policy(?:-Report-Only)?\s*:\s*(.+?)\s*$",
+            line,
+            re.I,
+        )
+        if m:
+            policies.append(m.group(1))
+    return policies
 
 
 def rewrite_directive(headers: str, directive: str, new: list[str]) -> str:
-    """Replace the hash list of one CSP directive, keeping other sources."""
+    """Replace the hash list of a directive everywhere it appears.
+
+    Other sources in the directive (such as 'self') are preserved. Every
+    occurrence is rewritten so multiple rule blocks stay consistent.
+    """
     def repl(m: re.Match) -> str:
-        rest = re.sub(r"'(?:sha256-[A-Za-z0-9+/=]+)'\s*", "", m.group(2)).strip()
+        rest = re.sub(r"'(?:sha(?:256|384|512)-[A-Za-z0-9+/=]+)'\s*", "",
+                      m.group(2)).strip()
         joined = " ".join(f"'{h}'" for h in new)
         tail = f" {rest}" if rest else ""
         return f"{m.group(1)}{joined}{tail};"
 
-    return re.sub(rf"({re.escape(directive)}\s+)([^;]+);", repl, headers, count=1)
+    return re.sub(rf"({re.escape(directive)}\s+)([^;]+);", repl, headers)
+
+
+def expected_hashes(blocks: list[str], declared: list[str]) -> list[str]:
+    """Hashes the blocks should have, in the algorithms already declared.
+
+    When the policy declares no hash yet, sha256 is used.
+    """
+    algorithms = sorted({h.split("-", 1)[0] for h in declared}) or ["sha256"]
+    return [hash_block(b, algo) for algo in algorithms for b in blocks]
+
+
+def check_headers(html: str, headers: str) -> list[tuple[str, str, list[str], list[str]]]:
+    """Return (directive, tag, declared, expected) for every mismatch."""
+    blocks = {tag: inline_blocks(html, tag) for tag in ("script", "style")}
+    mismatches = []
+    for policy in csp_policies(headers):
+        for tag in ("script", "style"):
+            directive = effective_directive(policy, tag)
+            if directive is None:
+                continue
+            declared = directive_hashes(policy, directive)
+            expected = expected_hashes(blocks[tag], declared)
+            if sorted(declared) != sorted(expected):
+                mismatches.append((directive, tag, declared, expected))
+    return mismatches
+
+
+def fix_headers(html: str, headers: str) -> str:
+    """Rewrite stale hashes in every policy of a _headers text."""
+    blocks = {tag: inline_blocks(html, tag) for tag in ("script", "style")}
+    # Decide per directive from the union of declared algorithms, so a
+    # directive shared by several policies is rewritten consistently.
+    new_text = headers
+    for tag in ("script", "style"):
+        directives = {
+            effective_directive(policy, tag) for policy in csp_policies(headers)
+        } - {None}
+        for directive in directives:
+            declared = [
+                h
+                for policy in csp_policies(headers)
+                if effective_directive(policy, tag) == directive
+                for h in directive_hashes(policy, directive)
+            ]
+            new_text = rewrite_directive(
+                new_text, directive, expected_hashes(blocks[tag], declared)
+            )
+    return new_text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -61,39 +194,45 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     html = pathlib.Path(args.html).read_text(encoding="utf-8", errors="replace")
-    want = {
-        "script-src": inline_hashes(html, "script"),
-        "style-src": inline_hashes(html, "style"),
-    }
-    for directive, hashes in want.items():
-        print(f"{directive}: {len(hashes)} inline block(s)")
+    for tag in ("script", "style"):
+        print(f"{tag}: {len(inline_blocks(html, tag))} inline block(s)")
 
     ok = True
     for name in args.headers:
         path = pathlib.Path(name)
         text = path.read_text(encoding="utf-8")
-        for directive, hashes in want.items():
-            have = directive_hashes(text, directive)
-            if have == hashes:
-                print(f"OK    {name} {directive}")
-            else:
-                ok = False
-                print(f"DIFF  {name} {directive}")
-                print(f"      in file : {have}")
-                print(f"      expected: {hashes}")
-        if args.fix:
-            new_text = text
-            for directive, hashes in want.items():
-                new_text = rewrite_directive(new_text, directive, hashes)
+        if not csp_policies(text):
+            ok = False
+            print(f"DIFF  {name}: no Content-Security-Policy found")
+            continue
+        mismatches = check_headers(html, text)
+        for directive, _tag, declared, expected in mismatches:
+            print(f"DIFF  {name} {directive}")
+            print(f"      in file : {declared}")
+            print(f"      expected: {expected}")
+        if args.fix and mismatches:
+            new_text = fix_headers(html, text)
             if new_text != text:
                 path.write_text(new_text, encoding="utf-8")
                 print(f"FIXED {name}")
+            # Verify the fix actually landed; never report success blind.
+            remaining = check_headers(html, path.read_text(encoding="utf-8"))
+            if remaining:
+                ok = False
+                print(f"STILL MISMATCHED {name}: "
+                      f"{[d for d, *_ in remaining]}")
+            else:
+                print(f"OK    {name} (after fix)")
+        elif mismatches:
+            ok = False
+        else:
+            print(f"OK    {name}")
 
     if ok:
-        print("All hashes match, safe to deploy.")
+        print("All detected CSP hashes match.")
         return 0
     print("Mismatch found." + ("" if args.fix else " Re-run with --fix to update."))
-    return 0 if args.fix else 1
+    return 1
 
 
 if __name__ == "__main__":
