@@ -166,3 +166,46 @@ def test_failed_fix_leaves_headers_file_intact(tmp_path, monkeypatch):
     # No temporary files are left behind either.
     assert [p.name for p in tmp_path.iterdir()] == ["_headers", "page.html"] or \
         sorted(p.name for p in tmp_path.iterdir()) == ["_headers", "page.html"]
+
+
+def test_atomic_write_preserves_permissions_and_symlink(tmp_path):
+    import os
+    import stat
+
+    real = tmp_path / "real_headers"
+    real.write_text(headers_with("sha256-stale=", "sha256-stale="))
+    os.chmod(real, 0o640)
+    link = tmp_path / "_headers"
+    link.symlink_to(real)
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+
+    assert main([str(page), str(link), "--fix"]) == 0
+    # The symlink survives and still points at the (now fixed) target.
+    assert link.is_symlink()
+    assert check_headers(HTML, real.read_text()) == []
+    # Permission bits of the original file are preserved.
+    assert stat.S_IMODE(real.stat().st_mode) == 0o640
+
+
+def test_temp_file_is_created_beside_the_target(tmp_path, monkeypatch):
+    import os
+
+    import csp_headers_check as tool
+
+    seen = {}
+    real_replace = os.replace
+
+    def recording_replace(src, dst):
+        seen["src_dir"] = pathlib.Path(src).parent
+        seen["dst_dir"] = pathlib.Path(dst).parent
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(tool.os, "replace", recording_replace)
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(headers_with("sha256-stale=", "sha256-stale="))
+    assert main([str(page), str(headers), "--fix"]) == 0
+    # Same directory => same filesystem => the rename is atomic.
+    assert seen["src_dir"] == seen["dst_dir"] == tmp_path
