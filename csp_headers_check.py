@@ -27,7 +27,7 @@ import tempfile
 from html.parser import HTMLParser
 
 ALGORITHMS = ("sha256", "sha384", "sha512")
-_HASH_RE = r"'(sha(?:256|384|512)-[A-Za-z0-9+/=]+)'"
+_HASH_RE = r"'(sha(?:256|384|512)-[A-Za-z0-9+/_=-]+)'"
 
 
 class _InlineBlockParser(HTMLParser):
@@ -81,16 +81,30 @@ def inline_hashes(html: str, tag: str, algorithm: str = "sha256") -> list[str]:
     return [hash_block(b, algorithm) for b in inline_blocks(html, tag)]
 
 
+def normalize_hash(value: str) -> str:
+    """Canonical form of a CSP hash source.
+
+    CSP accepts base64url ('-'/'_') as well as standard base64; browsers
+    compare the decoded digest, so normalize to standard base64 here.
+    """
+    algorithm, _, encoded = value.partition("-")
+    try:
+        raw = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+    except Exception:
+        return value
+    return f"{algorithm}-" + base64.b64encode(raw).decode()
+
+
 def directive_hashes(policy: str, directive: str) -> list[str]:
     """All hash sources declared for one directive in a CSP policy string."""
-    m = re.search(rf"(?<![-\w]){re.escape(directive)}\s+([^;]+)", policy)
+    m = re.search(rf"(?<![-\w]){re.escape(directive)}\s+([^;,]+)", policy, re.I)
     if not m:
         return []
-    return re.findall(_HASH_RE, m.group(1))
+    return [normalize_hash(h) for h in re.findall(_HASH_RE, m.group(1))]
 
 
 def has_directive(policy: str, directive: str) -> bool:
-    return re.search(rf"(?<![-\w]){re.escape(directive)}(?:\s|;|$)", policy) is not None
+    return re.search(rf"(?<![-\w]){re.escape(directive)}(?:\s|;|,|$)", policy, re.I) is not None
 
 
 def effective_directive(policy: str, tag: str) -> str | None:
@@ -119,27 +133,45 @@ def csp_policies(headers: str) -> list[str]:
             re.I,
         )
         if m:
-            policies.append(m.group(1))
+            # A header value may carry a comma-separated policy list;
+            # commas inside quoted sources do not separate policies.
+            policies.extend(
+                part.strip()
+                for part in re.split(r",(?=(?:[^']*'[^']*')*[^']*$)", m.group(1))
+                if part.strip()
+            )
     return policies
 
 
-def rewrite_directive(headers: str, directive: str, new: list[str]) -> str:
-    """Replace the hash list of a directive everywhere it appears.
+def rewrite_directive(
+    headers: str, directive: str, new: list[str], prune: bool = False
+) -> str:
+    """Ensure a directive carries the given hashes, everywhere it appears.
 
-    Other sources in the directive (such as 'self') are preserved. Every
-    occurrence is rewritten so multiple rule blocks stay consistent.
+    Other sources in the directive (such as 'self') are preserved. Hashes
+    already present but not in `new` are kept by default: they may belong
+    to another page sharing the policy, and this tool cannot know they are
+    stale. Pass prune=True to remove them explicitly. A directive at the
+    end of a policy without a trailing semicolon is handled.
     """
     def repl(m: re.Match) -> str:
-        existing = re.findall(_HASH_RE, m.group(2))
-        if sorted(existing) == sorted(new):
+        existing = [normalize_hash(h) for h in re.findall(_HASH_RE, m.group(2))]
+        kept = [] if prune else [h for h in existing if h not in new]
+        final = kept + [h for h in new if h not in kept]
+        if sorted(existing) == sorted(final):
             return m.group(0)  # already correct: leave bytes untouched
-        rest = re.sub(r"'(?:sha(?:256|384|512)-[A-Za-z0-9+/=]+)'\s*", "",
+        rest = re.sub(r"'(?:sha(?:256|384|512)-[A-Za-z0-9+/_=-]+)'\s*", "",
                       m.group(2)).strip()
-        joined = " ".join(f"'{h}'" for h in new)
+        joined = " ".join(f"'{h}'" for h in final)
         tail = f" {rest}" if rest else ""
-        return f"{m.group(1)}{joined}{tail};"
+        return f"{m.group(1)}{joined}{tail}{m.group(3)}"
 
-    return re.sub(rf"({re.escape(directive)}\s+)([^;]+);", repl, headers)
+    return re.sub(
+        rf"({re.escape(directive)}\s+)([^;,]+)(;|,|$)",
+        repl,
+        headers,
+        flags=re.I | re.M,
+    )
 
 
 def expected_hashes(blocks: list[str], declared: list[str]) -> list[str]:
@@ -162,12 +194,12 @@ def check_headers(html: str, headers: str) -> list[tuple[str, str, list[str], li
                 continue
             declared = directive_hashes(policy, directive)
             expected = expected_hashes(blocks[tag], declared)
-            if sorted(declared) != sorted(expected):
+            if not set(expected) <= set(declared):
                 mismatches.append((directive, tag, declared, expected))
     return mismatches
 
 
-def fix_headers(html: str, headers: str) -> str:
+def fix_headers(html: str, headers: str, prune: bool = False) -> str:
     """Rewrite stale hashes in every policy of a _headers text."""
     blocks = {tag: inline_blocks(html, tag) for tag in ("script", "style")}
     # Decide per directive from the union of declared algorithms, so a
@@ -185,7 +217,8 @@ def fix_headers(html: str, headers: str) -> str:
                 for h in directive_hashes(policy, directive)
             ]
             new_text = rewrite_directive(
-                new_text, directive, expected_hashes(blocks[tag], declared)
+                new_text, directive, expected_hashes(blocks[tag], declared),
+                prune=prune,
             )
     return new_text
 
@@ -240,12 +273,22 @@ def write_atomically(
             and target.read_text(encoding="utf-8") != expected_original
         ):
             raise RuntimeError(f"{target} changed during write; aborting")
-        os.chmod(tmp_name, original.st_mode & 0o7777)
         try:
             os.chown(tmp_name, original.st_uid, original.st_gid)
         except (OSError, AttributeError):
             pass  # not permitted (e.g. unprivileged user); mode still kept
+        # chmod after chown: chown can clear setuid/setgid bits.
+        os.chmod(tmp_name, original.st_mode & 0o7777)
         os.replace(tmp_name, target)
+        # fsync the directory so the rename itself survives a crash.
+        try:
+            dir_fd = os.open(target.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -254,12 +297,44 @@ def write_atomically(
         raise
 
 
+class _DirectoryLock:
+    """Advisory exclusive lock on a directory, for cooperating processes.
+
+    Held from before reading a _headers file until its replacement is
+    done, so two --fix runs cannot interleave. Writers that ignore the
+    lock can still race; the inode/content re-check narrows that window
+    but cannot close it.
+    """
+
+    def __init__(self, directory: pathlib.Path):
+        self._directory = directory
+        self._fd = None
+
+    def __enter__(self):
+        try:
+            import fcntl
+        except ImportError:
+            return self
+        self._fd = os.open(self._directory, os.O_RDONLY)
+        fcntl.flock(self._fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("html", help="HTML file with inline script/style blocks")
     parser.add_argument("headers", nargs="+", help="_headers file(s) to check")
     parser.add_argument("--fix", action="store_true",
-                        help="rewrite stale hashes in the _headers file(s)")
+                        help="add missing hashes to the _headers file(s)")
+    parser.add_argument("--prune", action="store_true",
+                        help="with --fix, also remove hashes not in the HTML "
+                             "(they may belong to other pages; opt-in only)")
     args = parser.parse_args(argv)
 
     html = pathlib.Path(args.html).read_text(encoding="utf-8", errors="replace")
@@ -268,34 +343,35 @@ def main(argv: list[str] | None = None) -> int:
 
     ok = True
     for name in args.headers:
-        path = pathlib.Path(name)
-        text = path.read_text(encoding="utf-8")
-        if not csp_policies(text):
-            ok = False
-            print(f"DIFF  {name}: no Content-Security-Policy found")
-            continue
-        mismatches = check_headers(html, text)
-        for directive, _tag, declared, expected in mismatches:
-            print(f"DIFF  {name} {directive}")
-            print(f"      in file : {declared}")
-            print(f"      expected: {expected}")
-        if args.fix and mismatches:
-            new_text = fix_headers(html, text)
-            if new_text != text:
-                write_atomically(path, new_text, expected_original=text)
-                print(f"FIXED {name}")
-            # Verify the fix actually landed; never report success blind.
-            remaining = check_headers(html, path.read_text(encoding="utf-8"))
-            if remaining:
+        with _DirectoryLock(pathlib.Path(name).resolve().parent):
+            path = pathlib.Path(name)
+            text = path.read_text(encoding="utf-8")
+            if not csp_policies(text):
                 ok = False
-                print(f"STILL MISMATCHED {name}: "
-                      f"{[d for d, *_ in remaining]}")
+                print(f"DIFF  {name}: no Content-Security-Policy found")
+                continue
+            mismatches = check_headers(html, text)
+            for directive, _tag, declared, expected in mismatches:
+                print(f"DIFF  {name} {directive}")
+                print(f"      in file : {declared}")
+                print(f"      expected: {expected}")
+            if args.fix and mismatches:
+                new_text = fix_headers(html, text, prune=args.prune)
+                if new_text != text:
+                    write_atomically(path, new_text, expected_original=text)
+                    print(f"FIXED {name}")
+                # Verify the fix actually landed; never report success blind.
+                remaining = check_headers(html, path.read_text(encoding="utf-8"))
+                if remaining:
+                    ok = False
+                    print(f"STILL MISMATCHED {name}: "
+                          f"{[d for d, *_ in remaining]}")
+                else:
+                    print(f"OK    {name} (after fix)")
+            elif mismatches:
+                ok = False
             else:
-                print(f"OK    {name} (after fix)")
-        elif mismatches:
-            ok = False
-        else:
-            print(f"OK    {name}")
+                print(f"OK    {name}")
 
     if ok:
         print("All detected CSP hashes match.")

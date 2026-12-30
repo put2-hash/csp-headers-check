@@ -37,7 +37,7 @@ hashes before you deploy.
 
 ## Requirements
 
-- Python 3.8 or newer
+- Python 3.10 or newer
 
 ## Usage
 
@@ -94,3 +94,23 @@ Issues and pull requests are welcome. Please include a small example HTML and
 ## License
 
 [MIT](LICENSE)
+
+## Behaviour notes
+
+- `--fix` only *adds* missing hashes. Hashes already present that do not
+  match the given HTML are kept, because they may belong to another page
+  sharing the policy. Use `--fix --prune` to remove them explicitly.
+- Directive names are matched case-insensitively, base64url hashes are
+  recognised, a final directive without `;` is handled, and
+  comma-separated policy lists are checked policy by policy.
+- Concurrent `--fix` runs coordinate through an advisory lock on the
+  `_headers` directory, held from reading until replacement. Writers that
+  ignore the lock can still race; the inode/content re-check narrows but
+  does not eliminate that window, so this is not race-free against
+  uncooperative writers.
+- Atomic replacement creates a new inode: ACLs, extended attributes,
+  SELinux labels, and hardlink relationships are not preserved.
+  Permission bits and ownership are carried over.
+- Only inline `<script>`/`<style>` *elements* are checked. Inline event
+  handlers (`onclick=...`), `style="..."` attributes, and external
+  resources (SRI) are out of scope.
