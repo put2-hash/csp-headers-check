@@ -1,8 +1,10 @@
 # csp-headers-check
 
-Check — and optionally fix — the Content-Security-Policy (CSP) `sha256-`
-hashes of inline `<script>` and `<style>` blocks against a `_headers` file,
-for example on Cloudflare Pages.
+CSP hash validation for inline script and style elements: check — and
+optionally fix — the Content Security Policy (CSP) hashes declared in a
+`_headers` file (for example on Cloudflare Pages) against the inline
+`<script>` and `<style>` elements of an HTML page. Stale hash detection
+with atomic file replacement, suitable for CI/CD integration.
 
 ## Why
 
@@ -26,8 +28,9 @@ hashes before you deploy.
   effective directive (`script-src-elem` / `style-src-elem` override
   `script-src` / `style-src`, with `default-src` as fallback).
 - Parses HTML with a real HTML parser, not regex.
-- `--fix` rewrites stale hashes in place, preserving other CSP sources such
-  as `'self'`.
+- `--fix` adds missing hashes in place, preserving other CSP sources such
+  as `'self'` and hashes that may belong to other pages (`--prune` removes
+  those explicitly).
 - Exit code `0` only when every detected hash matches — `--fix` re-verifies
   after rewriting and still exits `1` if a mismatch remains — so it can gate
   a deploy script or CI step.
@@ -38,6 +41,19 @@ hashes before you deploy.
 ## Requirements
 
 - Python 3.10 or newer
+- No external dependencies (standard library only)
+
+## Quick start
+
+```sh
+git clone https://github.com/put2-hash/csp-headers-check.git
+cd csp-headers-check
+
+python3 --version          # 3.10 or newer
+python3 -m pytest tests/   # optional: run the test suite
+
+python3 csp_headers_check.py page.html _headers
+```
 
 ## Usage
 
@@ -53,6 +69,15 @@ Rewrite stale hashes in place:
 python3 csp_headers_check.py page.html _headers --fix
 ```
 
+When `_headers` contains several URL rules, select the rule the page
+belongs to (URL pattern selection is required there, so one page's hashes
+are never added to another rule's policy):
+
+```sh
+python3 csp_headers_check.py page.html _headers \
+  --pattern '/admin/*' --fix
+```
+
 Check the same page against several `_headers` files (for example separate
 production and preview deployments):
 
@@ -63,12 +88,15 @@ python3 csp_headers_check.py page.html deploy-a/_headers deploy-b/_headers
 ## How it works
 
 1. Extracts the inline `<script>` and `<style>` blocks from the HTML file.
-2. Computes the SHA-256 hash of each block, encoded the way CSP expects
-   (`sha256-<base64>`).
-3. Reads the `script-src` and `style-src` hashes declared in each `_headers`
-   file and compares the two sets.
-4. Reports any mismatch and exits non-zero; with `--fix`, it rewrites the
-   declared hashes to the computed ones.
+2. Computes the required CSP hash of each block using the supported
+   algorithms: SHA-256, SHA-384, and SHA-512, matching the algorithms the
+   policy already declares (SHA-256 when it declares none).
+3. Reads the effective directive (`script-src-elem` / `style-src-elem`,
+   falling back to `script-src` / `style-src`, then `default-src`) of the
+   selected URL rule and compares the declared hashes with the computed
+   ones.
+4. Reports any missing hash and exits non-zero; with `--fix`, it adds the
+   missing hashes and re-verifies before reporting success.
 
 ## Limitations
 
