@@ -110,6 +110,9 @@ python3 csp_headers_check.py page.html deploy-a/_headers deploy-b/_headers
 
 ## Tests
 
+The tool itself has no external dependencies; running the test suite
+requires `pytest` (`pip install pytest`).
+
 ```sh
 python3 -m pytest tests/
 ```

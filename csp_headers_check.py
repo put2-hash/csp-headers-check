@@ -191,6 +191,44 @@ def rewrite_directive(
     return "".join(out_lines)
 
 
+def rewrite_directive_for_blocks(
+    headers: str, directive: str, blocks: list[str], prune: bool = False
+) -> str:
+    """Rewrite a directive policy by policy, never mixing policies.
+
+    Each comma-separated policy segment gets expected hashes computed
+    from the algorithms that segment itself declares, so a sha512 policy
+    never receives sha256 hashes (or vice versa) from a sibling policy.
+    """
+    def repl(m: re.Match) -> str:
+        existing = [normalize_hash(h) for h in re.findall(_HASH_RE, m.group(2))]
+        new = expected_hashes(blocks, existing)
+        kept = [] if prune else [h for h in existing if h not in new]
+        final = kept + [h for h in new if h not in kept]
+        if sorted(existing) == sorted(final):
+            return m.group(0)
+        rest = re.sub(r"'(?:sha(?:256|384|512)-[A-Za-z0-9+/_=-]+)'\s*", "",
+                      m.group(2)).strip()
+        joined = " ".join(f"'{h}'" for h in final)
+        tail = f" {rest}" if rest else ""
+        return f"{m.group(1)}{joined}{tail}{m.group(3)}"
+
+    out_lines = []
+    for line in headers.splitlines(keepends=True):
+        if re.search(rf"(?<![-\w]){re.escape(directive)}\s", line, re.I):
+            segments = re.split(r"(,(?=(?:[^']*'[^']*')*[^']*$))", line)
+            line = "".join(
+                re.sub(
+                    rf"({re.escape(directive)}\s+)([^;,\r\n]+)(;|$)",
+                    repl, segment, count=1, flags=re.I | re.M,
+                )
+                if not segment.startswith(",") else segment
+                for segment in segments
+            )
+        out_lines.append(line)
+    return "".join(out_lines)
+
+
 def expected_hashes(blocks: list[str], declared: list[str]) -> list[str]:
     """Hashes the blocks should have, in the algorithms already declared.
 
@@ -295,15 +333,8 @@ def fix_headers(
             effective_directive(policy, tag) for policy in policies
         } - {None}
         for directive in directives:
-            declared = [
-                h
-                for policy in policies
-                if effective_directive(policy, tag) == directive
-                for h in directive_hashes(policy, directive)
-            ]
-            selected_text = rewrite_directive(
-                selected_text, directive,
-                expected_hashes(blocks[tag], declared), prune=prune,
+            selected_text = rewrite_directive_for_blocks(
+                selected_text, directive, blocks[tag], prune=prune
             )
 
     out: list[str] = []
