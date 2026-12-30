@@ -82,8 +82,17 @@ def test_multiple_policies_are_each_checked_and_fixed():
     good = headers_with(expected('console.log("hi")'), expected("body{color:red}"))
     bad = headers_with("sha256-stale=", "sha256-stale=").replace("/*", "/admin/*")
     combined = good + "\n" + bad
-    assert check_headers(HTML, combined) != []
-    assert check_headers(HTML, fix_headers(HTML, combined)) == []
+    # Ambiguous multi-rule file: refused without an explicit pattern.
+    try:
+        check_headers(HTML, combined)
+        raise AssertionError("should have refused")
+    except ValueError:
+        pass
+    assert check_headers(HTML, combined, pattern="/admin/*") != []
+    fixed = fix_headers(HTML, combined, pattern="/admin/*")
+    assert check_headers(HTML, fixed, pattern="/admin/*") == []
+    # The other rule is byte-identical: no cross-URL widening.
+    assert fixed.startswith(good)
 
 
 def test_elem_directive_overrides_src():
@@ -141,9 +150,9 @@ def test_fix_only_touches_the_mismatched_directive(tmp_path):
 def test_good_policy_unchanged_when_other_policy_fixed():
     good = headers_with(expected('console.log("hi")'), expected("body{color:red}"))
     bad = headers_with("sha256-stale=", "sha256-stale=").replace("/*", "/admin/*")
-    fixed = fix_headers(HTML, good + "\n" + bad)
+    fixed = fix_headers(HTML, good + "\n" + bad, pattern="/admin/*")
     assert fixed.startswith(good)
-    assert check_headers(HTML, fixed) == []
+    assert check_headers(HTML, fixed, pattern="/admin/*") == []
 
 
 def test_failed_fix_leaves_headers_file_intact(tmp_path, monkeypatch):
@@ -354,3 +363,62 @@ def test_comma_separated_policy_list():
     headers = f"/*\n  Content-Security-Policy: {good}, script-src 'sha256-stale='\n"
     # Second policy in the list is checked too, and it mismatches.
     assert check_headers(HTML, headers) != []
+
+
+def test_fix_does_not_widen_other_url_rules():
+    page_a = "<script>pageA()</script>"
+    headers = (
+        "/*\n"
+        f"  Content-Security-Policy: script-src 'self' '{expected('pageA()')}';\n"
+        "\n/admin/*\n"
+        f"  Content-Security-Policy: script-src 'self' '{expected('admin()')}';\n"
+    )
+    # Without a pattern the tool refuses instead of guessing.
+    try:
+        fix_headers(page_a, headers)
+        raise AssertionError("should have refused")
+    except ValueError:
+        pass
+    fixed = fix_headers(page_a, headers, pattern="/*")
+    assert fixed == headers  # already correct, admin rule untouched
+    assert expected("pageA()") not in fixed.split("/admin/*")[1]
+
+
+def test_prune_via_cli_without_mismatch(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    extra = expected("otherPage()")
+    headers.write_text(
+        "/*\n  Content-Security-Policy: "
+        f"script-src 'self' '{expected('console.log(' + chr(34) + 'hi' + chr(34) + ')')}' '{extra}'; "
+        f"style-src 'self' '{expected('body{color:red}')}';\n"
+    )
+    assert main([str(page), str(headers), "--fix", "--prune"]) == 0
+    assert extra not in headers.read_text()
+
+
+def test_no_semicolon_directive_across_multiple_rules():
+    headers = (
+        "/*\n"
+        "  Content-Security-Policy: script-src 'self' 'sha256-stale='\n"
+        "\n/admin/*\n"
+        f"  Content-Security-Policy: script-src 'self' '{expected('admin()')}'\n"
+    )
+    fixed = fix_headers(HTML, headers, pattern="/*")
+    assert check_headers(HTML, fixed, pattern="/*") == []
+    # The admin rule, including its missing semicolon, is untouched.
+    assert fixed.split("/admin/*")[1] == headers.split("/admin/*")[1]
+
+
+def test_cli_refuses_ambiguous_multi_rule_fix(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(
+        "/*\n  Content-Security-Policy: script-src 'sha256-stale=';\n"
+        "\n/admin/*\n  Content-Security-Policy: script-src 'sha256-stale=';\n"
+    )
+    assert main([str(page), str(headers), "--fix"]) == 2
+    assert "sha256-stale=" in headers.read_text()
+    assert main([str(page), str(headers), "--fix", "--pattern", "/*"]) == 0
