@@ -35,11 +35,20 @@ hashes before you deploy.
 - `--fix` adds missing hashes in place, preserving other CSP sources such
   as `'self'` and hashes that may belong to other pages (`--prune` removes
   those explicitly).
-- Exit code `0` only when every detected hash matches — `--fix` re-verifies
+- Exit code `0` when no stale hash would block the page — `--fix` re-verifies
   after rewriting and still exits `1` if a mismatch remains — so it can gate
   a deploy script or CI step.
 - External scripts (`<script src="...">`) are ignored; only inline blocks are
   hashed.
+- A directive where `'unsafe-inline'` is still active (no hash, nonce, or —
+  for scripts — `'strict-dynamic'` alongside it) is reported as `WARN` and
+  left unchanged by `--fix`: adding a hash would make browsers ignore
+  `'unsafe-inline'` and could break inline event handlers or style
+  attributes, which this tool does not hash. Exit code stays `0` unless a
+  hash-protected directive mismatches. If one directive gives script and
+  style different outcomes (for example `default-src` with
+  `'unsafe-inline' 'strict-dynamic'`), the tool refuses to rewrite it and
+  exits `1`; split it into `script-src` and `style-src`.
 - No dependencies beyond the Python 3 standard library.
 
 ## Requirements

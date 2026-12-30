@@ -103,6 +103,35 @@ def directive_hashes(policy: str, directive: str) -> list[str]:
     return [normalize_hash(h) for h in re.findall(_HASH_RE, m.group(1))]
 
 
+def directive_sources(policy: str, directive: str) -> list[str]:
+    """Source expressions declared for one directive, lower-cased."""
+    m = re.search(rf"(?<![-\w]){re.escape(directive)}\s+([^;,]+)", policy, re.I)
+    if not m:
+        return []
+    return [token.lower() for token in m.group(1).split()]
+
+
+def unsafe_inline_active(policy: str, directive: str, tag: str) -> bool:
+    """Whether 'unsafe-inline' actually permits inline <tag> elements.
+
+    Browsers ignore 'unsafe-inline' when the directive also carries a
+    hash or nonce source, and for scripts also when it carries
+    'strict-dynamic'. Only then is adding a hash behaviour-preserving;
+    while 'unsafe-inline' is active, adding one would silently disable
+    it and break inline event handlers / style attributes, which this
+    tool does not hash.
+    """
+    sources = directive_sources(policy, directive)
+    if "'unsafe-inline'" not in sources:
+        return False
+    if any(src.startswith(("'sha256-", "'sha384-", "'sha512-", "'nonce-"))
+           for src in sources):
+        return False
+    if tag == "script" and "'strict-dynamic'" in sources:
+        return False
+    return True
+
+
 def has_directive(policy: str, directive: str) -> bool:
     return re.search(rf"(?<![-\w]){re.escape(directive)}(?:\s|;|,|$)", policy, re.I) is not None
 
@@ -192,39 +221,70 @@ def rewrite_directive(
 
 
 def rewrite_directive_for_blocks(
-    headers: str, directive: str, blocks: list[str], prune: bool = False
+    headers: str, directive: str, blocks_by_tag: dict[str, list[str]],
+    prune: bool = False
 ) -> str:
     """Rewrite a directive policy by policy, never mixing policies.
 
     Each comma-separated policy segment gets expected hashes computed
     from the algorithms that segment itself declares, so a sha512 policy
     never receives sha256 hashes (or vice versa) from a sibling policy.
+    When script and style both fall back to the same directive (for
+    example only default-src is set), their blocks are aggregated and
+    written in a single pass, so one tag's rewrite cannot clobber the
+    other's hashes. Segments where 'unsafe-inline' is still active are
+    left untouched: adding a hash there would disable it.
     """
-    def repl(m: re.Match) -> str:
-        existing = [normalize_hash(h) for h in re.findall(_HASH_RE, m.group(2))]
-        new = expected_hashes(blocks, existing)
-        kept = [] if prune else [h for h in existing if h not in new]
-        final = kept + [h for h in new if h not in kept]
-        if sorted(existing) == sorted(final):
-            return m.group(0)
-        rest = re.sub(r"'(?:sha(?:256|384|512)-[A-Za-z0-9+/_=-]+)'\s*", "",
-                      m.group(2)).strip()
-        joined = " ".join(f"'{h}'" for h in final)
-        tail = f" {rest}" if rest else ""
-        return f"{m.group(1)}{joined}{tail}{m.group(3)}"
+    def repl_for(segment: str):
+        tags = [tag for tag in ("script", "style")
+                if effective_directive(segment, tag) == directive]
+        if not tags:
+            return None
+        active = {tag: unsafe_inline_active(segment, directive, tag)
+                  for tag in tags}
+        if all(active.values()):
+            return None  # hash-protected is opt-in; do not disable it
+        blocks = [b for tag in tags for b in blocks_by_tag[tag]]
+
+        def repl(m: re.Match) -> str:
+            existing = [normalize_hash(h)
+                        for h in re.findall(_HASH_RE, m.group(2))]
+            new = expected_hashes(blocks, existing)
+            if any(active.values()) and not set(new) <= set(existing):
+                # Mixed outcome (e.g. default-src with 'strict-dynamic':
+                # style allowed, script not). Adding the script hash
+                # would disable 'unsafe-inline' for style too; refuse
+                # and let the caller report the mismatch.
+                return m.group(0)
+            kept = [] if prune else [h for h in existing if h not in new]
+            final = kept + [h for h in new if h not in kept]
+            if sorted(existing) == sorted(final):
+                return m.group(0)
+            rest = re.sub(r"'(?:sha(?:256|384|512)-[A-Za-z0-9+/_=-]+)'\s*",
+                          "", m.group(2)).strip()
+            joined = " ".join(f"'{h}'" for h in final)
+            tail = f" {rest}" if rest else ""
+            return f"{m.group(1)}{joined}{tail}{m.group(3)}"
+
+        return repl
 
     out_lines = []
     for line in headers.splitlines(keepends=True):
         if re.search(rf"(?<![-\w]){re.escape(directive)}\s", line, re.I):
             segments = re.split(r"(,(?=(?:[^']*'[^']*')*[^']*$))", line)
-            line = "".join(
-                re.sub(
-                    rf"({re.escape(directive)}\s+)([^;,\r\n]+)(;|$)",
-                    repl, segment, count=1, flags=re.I | re.M,
+            rewritten = []
+            for segment in segments:
+                if segment.startswith(","):
+                    rewritten.append(segment)
+                    continue
+                repl = repl_for(segment)
+                rewritten.append(
+                    segment if repl is None else re.sub(
+                        rf"({re.escape(directive)}\s+)([^;,\r\n]+)(;|$)",
+                        repl, segment, count=1, flags=re.I | re.M,
+                    )
                 )
-                if not segment.startswith(",") else segment
-                for segment in segments
-            )
+            line = "".join(rewritten)
         out_lines.append(line)
     return "".join(out_lines)
 
@@ -286,23 +346,49 @@ def _policies_for_pattern(headers: str, pattern: str) -> list[str]:
     return policies
 
 
+def check_report(
+    html: str, headers: str, pattern: str | None = None
+) -> tuple[list[tuple[str, str, list[str], list[str]]], list[str]]:
+    """Return (mismatches, warnings) for the selected URL rule.
+
+    A mismatch is (directive, tags, declared, expected); tags sharing
+    one effective directive are aggregated, so script and style falling
+    back to default-src are judged on their combined hashes. A warning
+    names a directive where 'unsafe-inline' is still active: inline
+    blocks are permitted there, but not hash-protected, and this tool
+    will not add a hash that would silently disable 'unsafe-inline'.
+    """
+    selected = _select_pattern(headers, pattern)
+    blocks = {tag: inline_blocks(html, tag) for tag in ("script", "style")}
+    mismatches = []
+    warnings = []
+    for policy in _policies_for_pattern(headers, selected):
+        groups: dict[str, list[str]] = {}
+        for tag in ("script", "style"):
+            directive = effective_directive(policy, tag)
+            if directive is not None:
+                groups.setdefault(directive, []).append(tag)
+        for directive, tags in groups.items():
+            active = {tag: unsafe_inline_active(policy, directive, tag)
+                      for tag in tags}
+            if all(active.values()):
+                if any(blocks[tag] for tag in tags):
+                    warnings.append(directive)
+                continue
+            declared = directive_hashes(policy, directive)
+            combined = [b for tag in tags for b in blocks[tag]]
+            expected = expected_hashes(combined, declared)
+            if not set(expected) <= set(declared):
+                mismatches.append(
+                    (directive, "+".join(tags), declared, expected))
+    return mismatches, warnings
+
+
 def check_headers(
     html: str, headers: str, pattern: str | None = None
 ) -> list[tuple[str, str, list[str], list[str]]]:
     """Return (directive, tag, declared, expected) for every mismatch."""
-    selected = _select_pattern(headers, pattern)
-    blocks = {tag: inline_blocks(html, tag) for tag in ("script", "style")}
-    mismatches = []
-    for policy in _policies_for_pattern(headers, selected):
-        for tag in ("script", "style"):
-            directive = effective_directive(policy, tag)
-            if directive is None:
-                continue
-            declared = directive_hashes(policy, directive)
-            expected = expected_hashes(blocks[tag], declared)
-            if not set(expected) <= set(declared):
-                mismatches.append((directive, tag, declared, expected))
-    return mismatches
+    return check_report(html, headers, pattern=pattern)[0]
 
 
 def fix_headers(
@@ -328,14 +414,14 @@ def fix_headers(
         segments.append((current == selected, line))
     selected_text = "".join(line for keep, line in segments if keep)
 
-    for tag in ("script", "style"):
-        directives = {
-            effective_directive(policy, tag) for policy in policies
-        } - {None}
-        for directive in directives:
-            selected_text = rewrite_directive_for_blocks(
-                selected_text, directive, blocks[tag], prune=prune
-            )
+    directives = {
+        effective_directive(policy, tag)
+        for policy in policies for tag in ("script", "style")
+    } - {None}
+    for directive in directives:
+        selected_text = rewrite_directive_for_blocks(
+            selected_text, directive, blocks, prune=prune
+        )
 
     out: list[str] = []
     selected_lines = iter(selected_text.splitlines(keepends=True))
@@ -480,6 +566,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args, html: str) -> int:
     ok = True
+    warned = 0
     for name in args.headers:
         with _DirectoryLock(pathlib.Path(name).resolve().parent):
             path = pathlib.Path(name)
@@ -488,7 +575,14 @@ def _run(args, html: str) -> int:
                 ok = False
                 print(f"DIFF  {name}: no Content-Security-Policy found")
                 continue
-            mismatches = check_headers(html, text, pattern=args.pattern)
+            mismatches, warnings = check_report(
+                html, text, pattern=args.pattern)
+            for directive in warnings:
+                verb = "SKIP" if args.fix else "WARN"
+                print(f"{verb}  {name} {directive}: 'unsafe-inline' is "
+                      "active and not hash-protected; left unchanged "
+                      "because adding a hash would disable it")
+                warned += 1
             for directive, _tag, declared, expected in mismatches:
                 print(f"DIFF  {name} {directive}")
                 print(f"      in file : {declared}")
@@ -512,7 +606,11 @@ def _run(args, html: str) -> int:
                 print(f"OK    {name}")
 
     if ok:
-        print("All detected CSP hashes match.")
+        if warned:
+            print(f"No stale hashes; {warned} directive(s) not "
+                  "hash-protected (WARN).")
+        else:
+            print("All detected CSP hashes match.")
         return 0
     print("Mismatch found." + ("" if args.fix else " Re-run with --fix to update."))
     return 1
