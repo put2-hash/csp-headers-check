@@ -2,6 +2,7 @@ import base64
 import hashlib
 import pathlib
 import sys
+import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from csp_headers_check import (
