@@ -6,6 +6,8 @@ optionally fix — the Content Security Policy (CSP) hashes declared in a
 `<script>` and `<style>` elements of an HTML page. Stale hash detection
 with atomic file replacement, suitable for CI/CD integration.
 
+![Demo: detecting and fixing stale CSP hashes](docs/demo.gif)
+
 ## Why
 
 A strict Content-Security-Policy can pin every inline block by hash instead of
