@@ -437,3 +437,26 @@ def test_fix_repairs_every_policy_in_comma_list(tmp_path):
     )
     assert main([str(page), str(headers), "--fix"]) == 0
     assert check_headers(HTML, headers.read_text()) == []
+
+
+def test_policies_with_different_algorithms_stay_independent(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    headers.write_text(
+        "/*\n  Content-Security-Policy: "
+        "script-src 'self' 'sha256-stale='; "
+        f"style-src 'self' '{expected('body{color:red}')}', "
+        "script-src 'self' 'sha512-stale='; "
+        f"style-src 'self' '{expected('body{color:red}')}'\n"
+    )
+    assert main([str(page), str(headers), "--fix"]) == 0
+    policy1, policy2 = headers.read_text().split(", ", 1)
+    script_hash_256 = expected('console.log("hi")', "sha256")
+    script_hash_512 = expected('console.log("hi")', "sha512")
+    # Each policy receives only its own algorithm's hash.
+    assert script_hash_256 in policy1
+    assert script_hash_512 not in policy1
+    assert script_hash_512 in policy2
+    assert script_hash_256 not in policy2
+    assert check_headers(HTML, headers.read_text()) == []
