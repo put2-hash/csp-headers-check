@@ -8,6 +8,9 @@ evaluator covers policy strength. They complement each other.
 name: CSP checks
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   csp-hashes:
     runs-on: ubuntu-latest
@@ -21,6 +24,11 @@ jobs:
           git clone --depth 1 https://github.com/put2-hash/csp-headers-check.git /tmp/csp-headers-check
           python3 /tmp/csp-headers-check/csp_headers_check.py dist/index.html dist/_headers
 ```
+
+The validation step fails the job (non-zero exit) when hashes are stale, so
+a deploy job that `needs:` this job will not run. Pin action versions to
+full commit SHAs in production if your policy requires it, and keep
+`GITHUB_TOKEN` permissions minimal as shown.
 
 Notes:
 
