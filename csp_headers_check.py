@@ -19,9 +19,11 @@ standard library.
 import argparse
 import base64
 import hashlib
+import os
 import pathlib
 import re
 import sys
+import tempfile
 from html.parser import HTMLParser
 
 ALGORITHMS = ("sha256", "sha384", "sha512")
@@ -128,6 +130,9 @@ def rewrite_directive(headers: str, directive: str, new: list[str]) -> str:
     occurrence is rewritten so multiple rule blocks stay consistent.
     """
     def repl(m: re.Match) -> str:
+        existing = re.findall(_HASH_RE, m.group(2))
+        if sorted(existing) == sorted(new):
+            return m.group(0)  # already correct: leave bytes untouched
         rest = re.sub(r"'(?:sha(?:256|384|512)-[A-Za-z0-9+/=]+)'\s*", "",
                       m.group(2)).strip()
         joined = " ".join(f"'{h}'" for h in new)
@@ -185,6 +190,26 @@ def fix_headers(html: str, headers: str) -> str:
     return new_text
 
 
+def write_atomically(path: pathlib.Path, text: str) -> None:
+    """Replace a file's contents without risking a half-written file.
+
+    The new content goes to a temporary file in the same directory first
+    and is then renamed over the original, so an interrupted run leaves
+    either the old file or the complete new one, never a truncated mix.
+    """
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+            tmp.write(text)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("html", help="HTML file with inline script/style blocks")
@@ -213,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.fix and mismatches:
             new_text = fix_headers(html, text)
             if new_text != text:
-                path.write_text(new_text, encoding="utf-8")
+                write_atomically(path, new_text)
                 print(f"FIXED {name}")
             # Verify the fix actually landed; never report success blind.
             remaining = check_headers(html, path.read_text(encoding="utf-8"))

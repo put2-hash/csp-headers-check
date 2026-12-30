@@ -76,6 +76,9 @@ python3 csp_headers_check.py page.html deploy-a/_headers deploy-b/_headers
   strength of the policy are out of scope.
 - A matching hash only means the policy and the HTML agree. It does not mean
   the site as a whole is safe to deploy.
+- HTML is parsed with Python's `html.parser`, which is not a full browser
+  parser. For severely malformed markup its interpretation can differ from
+  a browser's, so treat a mismatch on such pages as a prompt to inspect.
 
 ## Tests
 
