@@ -97,3 +97,72 @@ def test_elem_directive_overrides_src():
     )
     # The script-src hash is irrelevant once script-src-elem governs elements.
     assert check_headers(HTML, headers) == []
+
+
+def test_script_inside_comment_is_ignored():
+    html = "<!-- <script>evil()</script> --><script>real()</script>"
+    assert inline_hashes(html, "script") == [expected("real()")]
+
+
+def test_complex_attributes_and_abnormal_markup():
+    html = (
+        "<SCRIPT TYPE='text/javascript' data-x=\"1>2\">a()</SCRIPT>"
+        "<script\n  async\n  src = 'ext.js' ></script>"
+        "<style media=\"screen\">p{margin:0}</style>"
+        "<script>unclosed()"
+    )
+    assert inline_hashes(html, "script") == [expected("a()")]
+    assert inline_hashes(html, "style") == [expected("p{margin:0}")]
+
+
+def test_hashes_match_known_vectors():
+    # Independently computed digests of the literal block contents.
+    for algorithm in ("sha256", "sha384", "sha512"):
+        block = "console.log('vector')"
+        assert inline_hashes(f"<script>{block}</script>", "script", algorithm) == [
+            expected(block, algorithm)
+        ]
+
+
+def test_fix_only_touches_the_mismatched_directive(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    original = headers_with("sha256-stale=", expected("body{color:red}"))
+    headers.write_text(original)
+    assert main([str(page), str(headers), "--fix"]) == 0
+    fixed = headers.read_text()
+    # The already-correct style-src line is byte-identical afterwards.
+    assert f"style-src 'self' '{expected('body{color:red}')}';" in fixed
+    assert "sha256-stale=" not in fixed
+
+
+def test_good_policy_unchanged_when_other_policy_fixed():
+    good = headers_with(expected('console.log("hi")'), expected("body{color:red}"))
+    bad = headers_with("sha256-stale=", "sha256-stale=").replace("/*", "/admin/*")
+    fixed = fix_headers(HTML, good + "\n" + bad)
+    assert fixed.startswith(good)
+    assert check_headers(HTML, fixed) == []
+
+
+def test_failed_fix_leaves_headers_file_intact(tmp_path, monkeypatch):
+    import csp_headers_check as tool
+
+    page = tmp_path / "page.html"
+    page.write_text(HTML)
+    headers = tmp_path / "_headers"
+    original = headers_with("sha256-stale=", "sha256-stale=")
+    headers.write_text(original)
+
+    def boom(*args, **kwargs):
+        raise OSError("simulated interruption")
+
+    monkeypatch.setattr(tool.os, "replace", boom)
+    try:
+        main([str(page), str(headers), "--fix"])
+    except OSError:
+        pass
+    assert headers.read_text() == original
+    # No temporary files are left behind either.
+    assert [p.name for p in tmp_path.iterdir()] == ["_headers", "page.html"] or \
+        sorted(p.name for p in tmp_path.iterdir()) == ["_headers", "page.html"]
