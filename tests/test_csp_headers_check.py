@@ -686,7 +686,7 @@ def test_allow_overlap_judges_and_fixes_only_the_selected_rule(tmp_path):
     assert headers.read_bytes() == original.encode()
     assert main(args + ["--fix"]) == 0
     fixed = headers.read_bytes().decode()
-    assert fixed.startswith(other)
+    assert fixed.replace("\r\n", "\n").startswith(other)
     assert expected("a()") in fixed[len(other):]
 
 
