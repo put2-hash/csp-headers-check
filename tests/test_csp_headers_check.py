@@ -586,13 +586,20 @@ def test_fix_is_idempotent(tmp_path):
     assert headers.read_bytes() == once
 
 
-def test_data_blocks_and_nonce_are_not_hashed():
-    html = ('<script type="application/ld+json">{"a":1}</script>'
-            '<script type="importmap">{}</script>'
-            '<script nonce="abc">hi()</script>'
-            '<script>real()</script>')
-    assert inline_blocks(html, "script") == ["real()"]
+@pytest.mark.parametrize("kind", ["importmap", "speculationrules", "module", "Text/JavaScript"])
+def test_csp_governed_script_types_are_hashed(kind):
+    assert inline_hashes(f'<script type="{kind}">{{}}</script>', "script") == [expected("{}")]
 
 
-def test_unclosed_script_is_still_collected():
-    assert inline_blocks("<script>hi()", "script") == ["hi()"]
+def test_json_ld_data_block_is_not_hashed():
+    assert inline_hashes('<script type="application/ld+json">{}</script>', "script") == []
+
+
+def test_nonce_attribute_does_not_hide_block_from_check():
+    headers = "/*\n  Content-Security-Policy: script-src 'self';\n"
+    assert check_headers('<script nonce="abc">a()</script>', headers)
+
+
+def test_unclosed_style_is_hashed_but_unclosed_script_is_not():
+    assert inline_hashes("<style>p{}", "style") == [expected("p{}")]
+    assert inline_hashes("<script>a()", "script") == []
