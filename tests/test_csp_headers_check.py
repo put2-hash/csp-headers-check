@@ -603,3 +603,12 @@ def test_nonce_attribute_does_not_hide_block_from_check():
 def test_unclosed_style_is_hashed_but_unclosed_script_is_not():
     assert inline_hashes("<style>p{}", "style") == [expected("p{}")]
     assert inline_hashes("<script>a()", "script") == []
+
+
+def test_prune_refuses_to_reactivate_unsafe_inline(tmp_path):
+    page = tmp_path / "page.html"; page.write_text("<p>hi</p>")
+    headers = tmp_path / "_headers"
+    original = "/*\n  Content-Security-Policy: script-src 'self' 'unsafe-inline' 'sha256-AAAA=';\n"
+    headers.write_text(original)
+    assert main([str(page), str(headers), "--fix", "--prune"]) == 2
+    assert headers.read_text() == original
