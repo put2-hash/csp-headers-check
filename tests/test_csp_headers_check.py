@@ -549,7 +549,7 @@ def test_fix_prune_unsafe_inline_byte_identical(tmp_path):
         "/*\n  Content-Security-Policy: script-src 'self' 'unsafe-inline'; "
         "style-src 'self' 'unsafe-inline'\n"
     )
-    headers.write_text(original)
+    headers.write_bytes(original.encode())
     assert main([str(page), str(headers), "--fix", "--prune"]) == 0
     assert headers.read_bytes() == original.encode()
 
