@@ -70,7 +70,7 @@ Or run it from a clone, with no installation:
 ```sh
 git clone https://github.com/put2-hash/csp-headers-check.git
 cd csp-headers-check
-csp-headers-check page.html _headers
+python3 csp_headers_check.py page.html _headers
 ```
 
 ## Usage
@@ -175,7 +175,7 @@ Issues and pull requests are welcome. Please include a small example HTML and
 ## GitHub Action
 
 ```yaml
-- uses: put2-hash/csp-headers-check@v1.1.1
+- uses: put2-hash/csp-headers-check@v1.1.2
   with:
     html: dist/index.html
     headers: dist/_headers
@@ -191,7 +191,7 @@ Issues and pull requests are welcome. Please include a small example HTML and
 | `pattern` | no | (empty) |
 | `fix` | no | `false` |
 | `prune` | no | `false` |
-| `version` | no | `1.1.1` |
+| `version` | no | `1.1.2` |
 
 ## Behaviour notes
 
