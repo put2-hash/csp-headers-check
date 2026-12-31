@@ -10,6 +10,7 @@ from csp_headers_check import (
     directive_hashes,
     effective_directive,
     fix_headers,
+    inline_blocks,
     inline_hashes,
     main,
     rewrite_directive,
@@ -583,3 +584,15 @@ def test_fix_is_idempotent(tmp_path):
     once = headers.read_bytes()
     assert main([str(page), str(headers), "--fix", "--prune"]) == 0
     assert headers.read_bytes() == once
+
+
+def test_data_blocks_and_nonce_are_not_hashed():
+    html = ('<script type="application/ld+json">{"a":1}</script>'
+            '<script type="importmap">{}</script>'
+            '<script nonce="abc">hi()</script>'
+            '<script>real()</script>')
+    assert inline_blocks(html, "script") == ["real()"]
+
+
+def test_unclosed_script_is_still_collected():
+    assert inline_blocks("<script>hi()", "script") == ["hi()"]
