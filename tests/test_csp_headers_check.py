@@ -651,14 +651,9 @@ def test_non_utf8_page_is_refused_and_nothing_is_written(tmp_path):
 def test_overlapping_rules_are_refused_without_allow_overlap(tmp_path, capsys):
     page = tmp_path / "page.html"; page.write_text("<script>a()</script>")
     headers = tmp_path / "_headers"
-    original = ("/*
-  Content-Security-Policy: script-src 'self';
-
-"
-                "/admin/*
-  Content-Security-Policy: script-src "
-                f"'{expected('a()')}';
-").encode()
+    original = ("/*\n  Content-Security-Policy: script-src 'self';\n\n"
+                "/admin/*\n  Content-Security-Policy: script-src "
+                f"'{expected('a()')}';\n").encode()
     headers.write_bytes(original)
     args = [str(page), str(headers), "--pattern", "/admin/*"]
     assert main(args) == 2
@@ -673,9 +668,7 @@ def test_overlapping_rules_are_refused_without_allow_overlap(tmp_path, capsys):
 def test_fix_does_not_disable_unsafe_inline_next_to_malformed_source(tmp_path, bad):
     page = tmp_path / "page.html"; page.write_text("<script>a()</script>")
     headers = tmp_path / "_headers"
-    original = f"/*
-  Content-Security-Policy: script-src 'unsafe-inline' {bad};
-".encode()
+    original = f"/*\n  Content-Security-Policy: script-src 'unsafe-inline' {bad};\n".encode()
     headers.write_bytes(original)
     assert main([str(page), str(headers), "--fix"]) == 0
     assert headers.read_bytes() == original
