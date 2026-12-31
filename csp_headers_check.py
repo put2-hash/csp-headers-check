@@ -144,8 +144,8 @@ def unsafe_inline_active(policy: str, directive: str, tag: str) -> bool:
     sources = directive_sources(policy, directive)
     if "'unsafe-inline'" not in sources:
         return False
-    if any(src.startswith(("'sha256-", "'sha384-", "'sha512-", "'nonce-"))
-           for src in sources):
+    if any(re.fullmatch(r"'(?:nonce|sha256|sha384|sha512)-[a-z0-9+/_-]+={0,2}'",
+                        src) for src in sources):
         return False
     if tag == "script" and "'strict-dynamic'" in sources:
         return False
@@ -581,7 +581,12 @@ def main(argv: list[str] | None = None) -> int:
                              "(they may belong to other pages; opt-in only)")
     args = parser.parse_args(argv)
 
-    html = pathlib.Path(args.html).read_text(encoding="utf-8", errors="replace")
+    try:
+        html = pathlib.Path(args.html).read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        print(f"error: {args.html} is not valid UTF-8 ({exc.reason} at byte "
+              f"{exc.start}); convert it before checking", file=sys.stderr)
+        return 2
     for tag in ("script", "style"):
         print(f"{tag}: {len(inline_blocks(html, tag))} inline block(s)")
 
@@ -606,6 +611,10 @@ def _run(args, html: str) -> int:
                 continue
             mismatches, warnings = check_report(
                 html, text, pattern=args.pattern)
+            if args.pattern and len(rule_patterns(text)) > 1:
+                print(f"WARN  {name}: only rule {args.pattern} was checked. "
+                      "Cloudflare Pages applies every matching rule, so other "
+                      "policies for this URL can still block the page")
             for directive in warnings:
                 verb = "SKIP" if args.fix else "WARN"
                 print(f"{verb}  {name} {directive}: 'unsafe-inline' is "

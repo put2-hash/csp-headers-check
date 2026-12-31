@@ -118,6 +118,11 @@ csp-headers-check page.html deploy-a/_headers deploy-b/_headers
 
 ## Limitations
 
+- With `--pattern`, only the selected rule is checked. Cloudflare Pages applies
+  **every** rule matching a URL and joins repeated headers with a comma, so
+  browsers enforce all of those policies. Check each matching rule, or detach the
+  broader one with `! Content-Security-Policy`.
+
 - Only hash sources are checked; nonce-based policies and the overall
   strength of the policy are out of scope.
 - A matching hash only means the policy and the HTML agree. It does not mean
