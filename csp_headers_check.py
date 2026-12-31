@@ -85,7 +85,8 @@ def inline_blocks(html: str, tag: str) -> list[str]:
     parser.feed(html)
     parser.close()
     if parser._current == "style":  # unclosed style still applies
-        parser.blocks["style"].append("".join(parser._chunks))
+        pending = getattr(parser, "rawdata", "") or ""
+        parser.blocks["style"].append("".join(parser._chunks) + pending)
         parser._current = None
     return parser.blocks[tag]
 
