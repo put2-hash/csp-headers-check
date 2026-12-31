@@ -426,7 +426,7 @@ def test_cli_refuses_ambiguous_multi_rule_fix(tmp_path):
     )
     assert main([str(page), str(headers), "--fix"]) == 2
     assert "sha256-stale=" in headers.read_text()
-    assert main([str(page), str(headers), "--fix", "--pattern", "/*"]) == 0
+    assert main([str(page), str(headers), "--fix", "--pattern", "/*", "--allow-overlap"]) == 0
 
 
 def test_fix_repairs_every_policy_in_comma_list(tmp_path):
@@ -648,11 +648,62 @@ def test_non_utf8_page_is_refused_and_nothing_is_written(tmp_path):
     assert headers.read_bytes() == original
 
 
-def test_pattern_with_several_rules_warns_about_unchecked_rules(tmp_path, capsys):
+def test_overlapping_rules_are_refused_without_allow_overlap(tmp_path, capsys):
     page = tmp_path / "page.html"; page.write_text("<script>a()</script>")
     headers = tmp_path / "_headers"
-    headers.write_text("/*\n  Content-Security-Policy: script-src 'self';\n\n"
-                       "/admin/*\n  Content-Security-Policy: script-src "
-                       f"'{expected('a()')}';\n")
+    original = ("/*
+  Content-Security-Policy: script-src 'self';
+
+"
+                "/admin/*
+  Content-Security-Policy: script-src "
+                f"'{expected('a()')}';
+").encode()
+    headers.write_bytes(original)
+    args = [str(page), str(headers), "--pattern", "/admin/*"]
+    assert main(args) == 2
+    assert main(args + ["--fix"]) == 2
+    assert headers.read_bytes() == original
+    capsys.readouterr()
+    assert main(args + ["--allow-overlap"]) == 0
+    assert "only rule /admin/* is checked" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bad", ["'nonce-'", "'sha256-abc$x'"])
+def test_fix_does_not_disable_unsafe_inline_next_to_malformed_source(tmp_path, bad):
+    page = tmp_path / "page.html"; page.write_text("<script>a()</script>")
+    headers = tmp_path / "_headers"
+    original = f"/*
+  Content-Security-Policy: script-src 'unsafe-inline' {bad};
+".encode()
+    headers.write_bytes(original)
+    assert main([str(page), str(headers), "--fix"]) == 0
+    assert headers.read_bytes() == original
+
+
+def test_allow_overlap_judges_and_fixes_only_the_selected_rule(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text("<script>a()</script>")
+    headers = tmp_path / "_headers"
+    other = "/*\n  Content-Security-Policy: script-src 'self';\n\n"
+    original = other + "/admin/*\n  Content-Security-Policy: script-src 'self';\n"
+    headers.write_bytes(original.encode())
+    args = [str(page), str(headers), "--pattern", "/admin/*", "--allow-overlap"]
+    assert main(args) == 1
+    assert headers.read_bytes() == original.encode()
+    assert main(args + ["--fix"]) == 0
+    fixed = headers.read_bytes().decode()
+    assert fixed.startswith(other)
+    assert expected("a()") in fixed[len(other):]
+
+
+def test_rule_without_csp_does_not_require_allow_overlap(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text("<script>a()</script>")
+    headers = tmp_path / "_headers"
+    headers.write_text(
+        "/*\n  X-Frame-Options: DENY\n\n"
+        "/admin/*\n  Content-Security-Policy: script-src "
+        f"'{expected('a()')}';\n"
+    )
     assert main([str(page), str(headers), "--pattern", "/admin/*"]) == 0
-    assert "only rule /admin/* was checked" in capsys.readouterr().out
