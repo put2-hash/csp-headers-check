@@ -1,2 +1,2 @@
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='; style-src 'self' 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'sha256-pF5+lO4ABZa4lSTSRRcZmA0heopjj1ynyobdktcLspQ='; style-src 'self' 'sha256-Je/N5+qr96R1ogcYA9s7ZcmDQEgfNvwf4DkBbS7mCtw=';
