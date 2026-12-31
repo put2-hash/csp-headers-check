@@ -45,9 +45,19 @@ class _InlineBlockParser(HTMLParser):
         self._current: str | None = None
         self._chunks: list[str] = []
 
+    _JS_TYPES = {"", "text/javascript", "application/javascript",
+                 "text/ecmascript", "application/ecmascript", "module"}
+
     def handle_starttag(self, tag, attrs):
         if tag in self.blocks:
-            if tag == "script" and any(name == "src" for name, _ in attrs):
+            attr = {name: (value or "") for name, value in attrs}
+            if tag == "script" and "src" in attr:
+                return
+            if "nonce" in attr:
+                return  # governed by the nonce, not a hash
+            if tag == "script" and attr.get("type", "").strip().lower() not in self._JS_TYPES:
+                return  # data block (JSON-LD, importmap, ...): CSP-exempt
+            if tag == "style" and attr.get("type", "text/css").strip().lower() not in ("", "text/css"):
                 return
             self._current = tag
             self._chunks = []
@@ -68,6 +78,9 @@ def inline_blocks(html: str, tag: str) -> list[str]:
     parser = _InlineBlockParser()
     parser.feed(html)
     parser.close()
+    if parser._current is not None:  # unclosed block: browsers still run it
+        parser.blocks[parser._current].append("".join(parser._chunks))
+        parser._current = None
     return parser.blocks[tag]
 
 
