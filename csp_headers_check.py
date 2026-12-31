@@ -579,6 +579,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prune", action="store_true",
                         help="with --fix, also remove hashes not in the HTML "
                              "(they may belong to other pages; opt-in only)")
+    parser.add_argument("--allow-overlap", action="store_true",
+                        help="check only the --pattern rule although other "
+                             "rules with a CSP may also apply to the page")
     args = parser.parse_args(argv)
 
     try:
@@ -611,10 +614,16 @@ def _run(args, html: str) -> int:
                 continue
             mismatches, warnings = check_report(
                 html, text, pattern=args.pattern)
-            if args.pattern and len(rule_patterns(text)) > 1:
-                print(f"WARN  {name}: only rule {args.pattern} was checked. "
-                      "Cloudflare Pages applies every matching rule, so other "
-                      "policies for this URL can still block the page")
+            others = [p for p in rule_patterns(text) if p != args.pattern]
+            if args.pattern in rule_patterns(text) and others:
+                note = (f"only rule {args.pattern} is checked, but rules "
+                        f"{others} also carry a CSP. Cloudflare Pages applies "
+                        "every matching rule, so they can still block the page")
+                if not args.allow_overlap:
+                    print(f"ERROR {name}: {note}. Pass --allow-overlap once "
+                          "you have verified they do not apply")
+                    return 2
+                print(f"WARN  {name}: {note}")
             for directive in warnings:
                 verb = "SKIP" if args.fix else "WARN"
                 print(f"{verb}  {name} {directive}: 'unsafe-inline' is "

@@ -24,6 +24,10 @@ inputs:
     description: "Remove stale hashes (requires fix)"
     required: false
     default: "false"
+  allow-overlap:
+    description: "Check only the pattern rule although other CSP rules exist"
+    required: false
+    default: "false"
   version:
     description: "csp-headers-check version to install from PyPI"
     required: false
@@ -48,9 +52,11 @@ runs:
         CSP_PATTERN: ${{ inputs.pattern }}
         CSP_FIX: ${{ inputs.fix }}
         CSP_PRUNE: ${{ inputs.prune }}
+        CSP_ALLOW_OVERLAP: ${{ inputs.allow-overlap }}
       run: |
         args=("$CSP_HTML" "$CSP_HEADERS")
         if [ -n "$CSP_PATTERN" ]; then args+=(--pattern "$CSP_PATTERN"); fi
         if [ "$CSP_FIX" = "true" ]; then args+=(--fix); fi
         if [ "$CSP_PRUNE" = "true" ]; then args+=(--prune); fi
+        if [ "$CSP_ALLOW_OVERLAP" = "true" ]; then args+=(--allow-overlap); fi
         csp-headers-check "${args[@]}"

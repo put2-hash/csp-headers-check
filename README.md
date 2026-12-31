@@ -93,7 +93,7 @@ are never added to another rule's policy):
 
 ```sh
 csp-headers-check page.html _headers \
-  --pattern '/admin/*' --fix
+  --pattern '/admin/*' --allow-overlap --fix
 ```
 
 Check the same page against several `_headers` files (for example separate
@@ -120,8 +120,8 @@ csp-headers-check page.html deploy-a/_headers deploy-b/_headers
 
 - With `--pattern`, only the selected rule is checked. Cloudflare Pages applies
   **every** rule matching a URL and joins repeated headers with a comma, so
-  browsers enforce all of those policies. Check each matching rule, or detach the
-  broader one with `! Content-Security-Policy`.
+  browsers enforce all of those policies. With several CSP rules the tool exits
+  2 unless `--allow-overlap` is given; it does not work out which rules overlap.
 
 - Only hash sources are checked; nonce-based policies and the overall
   strength of the policy are out of scope.
