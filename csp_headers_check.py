@@ -278,19 +278,22 @@ def rewrite_directive_for_blocks(
                 return m.group(0)
             kept = [] if prune else [h for h in existing if h not in new]
             final = kept + [h for h in new if h not in kept]
-            if (prune and existing and not final
-                    and "'unsafe-inline'" in m.group(2)
-                    and not re.search(r"'nonce-", m.group(2))):
-                raise ValueError(
-                    "refusing to prune the last hash: it would "
-                    "reactivate 'unsafe-inline'")
             if sorted(existing) == sorted(final):
                 return m.group(0)
             rest = re.sub(r"'(?:sha(?:256|384|512)-[A-Za-z0-9+/_=-]+)'\s*",
                           "", m.group(2)).strip()
             joined = " ".join(f"'{h}'" for h in final)
             tail = f" {rest}" if rest else ""
-            return f"{m.group(1)}{joined}{tail}{m.group(3)}"
+            result = f"{m.group(1)}{joined}{tail}{m.group(3)}"
+            updated = m.string[:m.start()] + result + m.string[m.end():]
+            if any(not active[tag]
+                   and unsafe_inline_active(updated, directive, tag)
+                   for tag in tags):
+                raise ValueError(
+                    f"refusing to prune {directive}: removing its last hash "
+                    "would re-enable 'unsafe-inline'. Remove 'unsafe-inline' "
+                    "or edit the policy by hand")
+            return result
 
         return repl
 
