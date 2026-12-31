@@ -175,7 +175,7 @@ Issues and pull requests are welcome. Please include a small example HTML and
 ## GitHub Action
 
 ```yaml
-- uses: put2-hash/csp-headers-check@v1.1.2
+- uses: put2-hash/csp-headers-check@v1.1.3
   with:
     html: dist/index.html
     headers: dist/_headers
@@ -191,7 +191,7 @@ Issues and pull requests are welcome. Please include a small example HTML and
 | `pattern` | no | (empty) |
 | `fix` | no | `false` |
 | `prune` | no | `false` |
-| `version` | no | `1.1.2` |
+| `version` | no | `1.1.3` |
 
 ## Behaviour notes
 

@@ -278,6 +278,12 @@ def rewrite_directive_for_blocks(
                 return m.group(0)
             kept = [] if prune else [h for h in existing if h not in new]
             final = kept + [h for h in new if h not in kept]
+            if (prune and existing and not final
+                    and "'unsafe-inline'" in m.group(2)
+                    and not re.search(r"'nonce-", m.group(2))):
+                raise ValueError(
+                    "refusing to prune the last hash: it would "
+                    "reactivate 'unsafe-inline'")
             if sorted(existing) == sorted(final):
                 return m.group(0)
             rest = re.sub(r"'(?:sha(?:256|384|512)-[A-Za-z0-9+/_=-]+)'\s*",
@@ -608,7 +614,11 @@ def _run(args, html: str) -> int:
                 print(f"      in file : {declared}")
                 print(f"      expected: {expected}")
             if args.fix and (mismatches or args.prune):
-                new_text = fix_headers(html, text, prune=args.prune, pattern=args.pattern)
+                try:
+                    new_text = fix_headers(html, text, prune=args.prune, pattern=args.pattern)
+                except ValueError as exc:
+                    print(f"ERROR {name}: {exc}")
+                    return 2
                 if new_text != text:
                     write_atomically(path, new_text, expected_original=text)
                     print(f"FIXED {name}")
