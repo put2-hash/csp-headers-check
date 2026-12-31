@@ -625,3 +625,34 @@ def test_prune_with_strict_dynamic_keeps_unsafe_inline_inactive():
     policy = ("/*\n  Content-Security-Policy: script-src 'unsafe-inline' "
               f"'strict-dynamic' '{expected('old()')}';\n")
     assert "sha256-" not in fix_headers("<p></p>", policy, prune=True)
+
+
+@pytest.mark.parametrize("bad", ["'nonce-'", "'sha256-abc$x'"])
+def test_malformed_source_does_not_disable_unsafe_inline(tmp_path, bad):
+    page = tmp_path / "page.html"; page.write_text("<p></p>")
+    headers = tmp_path / "_headers"
+    original = ("/*\n  Content-Security-Policy: script-src 'unsafe-inline' "
+                f"{bad} '{expected('old()')}';\n")
+    headers.write_bytes(original.encode())
+    assert main([str(page), str(headers), "--fix", "--prune"]) == 2
+    assert headers.read_bytes() == original.encode()
+
+
+def test_non_utf8_page_is_refused_and_nothing_is_written(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_bytes(b'<script>t="caf\xe9"</script>')
+    headers = tmp_path / "_headers"
+    original = b"/*\n  Content-Security-Policy: script-src 'self';\n"
+    headers.write_bytes(original)
+    assert main([str(page), str(headers), "--fix"]) == 2
+    assert headers.read_bytes() == original
+
+
+def test_pattern_with_several_rules_warns_about_unchecked_rules(tmp_path, capsys):
+    page = tmp_path / "page.html"; page.write_text("<script>a()</script>")
+    headers = tmp_path / "_headers"
+    headers.write_text("/*\n  Content-Security-Policy: script-src 'self';\n\n"
+                       "/admin/*\n  Content-Security-Policy: script-src "
+                       f"'{expected('a()')}';\n")
+    assert main([str(page), str(headers), "--pattern", "/admin/*"]) == 0
+    assert "only rule /admin/* was checked" in capsys.readouterr().out
