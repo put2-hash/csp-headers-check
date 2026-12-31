@@ -605,10 +605,23 @@ def test_unclosed_style_is_hashed_but_unclosed_script_is_not():
     assert inline_hashes("<script>a()", "script") == []
 
 
-def test_prune_refuses_to_reactivate_unsafe_inline(tmp_path):
-    page = tmp_path / "page.html"; page.write_text("<p>hi</p>")
+def test_prune_refuses_to_reenable_unsafe_inline(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text("<p>no inline blocks</p>")
     headers = tmp_path / "_headers"
-    original = "/*\n  Content-Security-Policy: script-src 'self' 'unsafe-inline' 'sha256-AAAA=';\n"
-    headers.write_text(original)
+    original = ("/*\n  Content-Security-Policy: script-src 'self' 'unsafe-inline' "
+                f"'{expected('old()')}';\n")
+    headers.write_bytes(original.encode())
     assert main([str(page), str(headers), "--fix", "--prune"]) == 2
-    assert headers.read_text() == original
+    assert headers.read_bytes() == original.encode()
+
+
+def test_prune_still_removes_last_hash_without_unsafe_inline():
+    policy = f"/*\n  Content-Security-Policy: script-src 'self' '{expected('old()')}';\n"
+    assert "sha256-" not in fix_headers("<p></p>", policy, prune=True)
+
+
+def test_prune_with_strict_dynamic_keeps_unsafe_inline_inactive():
+    policy = ("/*\n  Content-Security-Policy: script-src 'unsafe-inline' "
+              f"'strict-dynamic' '{expected('old()')}';\n")
+    assert "sha256-" not in fix_headers("<p></p>", policy, prune=True)
