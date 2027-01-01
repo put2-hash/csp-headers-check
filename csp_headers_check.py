@@ -592,6 +592,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     for tag in ("script", "style"):
         print(f"{tag}: {len(inline_blocks(html, tag))} inline block(s)")
+    if re.search(r"<meta[^>]+http-equiv\s*=\s*['\"]?content-security-policy", html, re.I):
+        print("WARN  page also carries a CSP <meta> tag, which this tool "
+              "does not check; browsers enforce it too")
+    if re.search(r"<svg[\s>]", html, re.I) and re.search(r"<script[\s>/]", html, re.I):
+        print("WARN  inline SVG present; scripts inside SVG are not "
+              "reliably parsed by this tool")
 
     ok = True
     try:
